@@ -1,0 +1,10 @@
+{
+  "name": "BMRClasslog V.2",
+  "description": "แอปพลิเคชันบนมือถือสำหรับคุณครูบันทึกการสอน เช็คชื่อนักเรียน เซ็นลายเซ็น ถ่ายภาพบรรยากาศ และบันทึกส่ง Google Sheets",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
