@@ -1,4 +1,7 @@
-import { Period, Classroom, Student, Teacher, AppConfig } from '../types';
+import { Period, Classroom, Student, Teacher, TeacherRole, AppConfig } from '../types';
+
+export const TARGET_SPREADSHEET_ID = '1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM';
+export const TARGET_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit`;
 
 export const DEFAULT_PERIODS: Period[] = [
   { id: 1, name: 'คาบที่ 1', time: '08.10-08.40', startTime: '08:10', endTime: '08:40' },
@@ -61,8 +64,8 @@ export const DEFAULT_CLASSROOMS: Classroom[] = [
   { id: 'm3_2', name: 'ม.3/2', grade: 'ม.3', room: '2', homeroomTeacherName: 'นายฮัสสัน ฮาแว' },
 ];
 
-export const DEFAULT_TEACHERS: Teacher[] = [
-  { id: 't-admin', name: 'นายลุกมาน ดอเลาะ', email: 'lukmarn.doloh@bangmaruad.ac.th', roleTitle: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด' },
+const RAW_DEFAULT_TEACHERS: Teacher[] = [
+  { id: 't-admin', name: 'นายลุกมาน ดอเลาะ', email: 'lukmarn.doloh@bangmaruad.ac.th', username: 'admin', role: 'admin', roleTitle: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด' },
   { id: 't-01', name: 'อาฟีฟะห์ อาลีแก', email: 'afeefah.ale@bangmaruad.ac.th' },
   { id: 't-02', name: 'นายฮัสสัน ฮาแว', email: 'hassan.haw@bangmaruad.ac.th', homeroomClassroomId: 'm3_2', homeroomClassName: 'ม.3/2', roleTitle: 'ครูประจำชั้นมัธยมศึกษาปีที่ 3/2' },
   { id: 't-03', name: 'นูรียัน แมเราะ', email: 'nureeyan.mar@bangmaruad.ac.th' },
@@ -107,6 +110,40 @@ export const DEFAULT_TEACHERS: Teacher[] = [
   { id: 't-43', name: 'นูรีซัน เตาะสาตู', email: 'nureezan.toh@bangmaruad.ac.th' },
   { id: 't-44', name: 'อามานี ซากา', email: 'amanee.sak@bangmaruad.ac.th' },
 ];
+
+export function deriveDefaultTeacherUsername(teacher: Pick<Teacher, 'id' | 'username' | 'email' | 'name'>): string {
+  if (teacher.username && teacher.username.trim()) {
+    return teacher.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  }
+  if (teacher.id === 't-admin' || teacher.email?.toLowerCase().trim() === 'lukmarn.doloh@bangmaruad.ac.th') {
+    return 'admin';
+  }
+  if (teacher.email && teacher.email.includes('@')) {
+    const prefix = teacher.email.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    if (prefix) return prefix;
+  }
+  const cleanId = String(teacher.id || '').toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  return cleanId || `teacher_${Date.now().toString(36)}`;
+}
+
+export function resolveTeacherRole(teacher: Pick<Teacher, 'id' | 'role' | 'email' | 'homeroomClassroomId'>): TeacherRole {
+  if (teacher.role === 'admin' || teacher.role === 'homeroom' || teacher.role === 'teacher') {
+    if (teacher.role === 'homeroom' && !teacher.homeroomClassroomId) {
+      return 'teacher';
+    }
+    return teacher.role;
+  }
+  if (teacher.id === 't-admin' || teacher.email?.toLowerCase().trim() === 'lukmarn.doloh@bangmaruad.ac.th') {
+    return 'admin';
+  }
+  return teacher.homeroomClassroomId ? 'homeroom' : 'teacher';
+}
+
+export const DEFAULT_TEACHERS: Teacher[] = RAW_DEFAULT_TEACHERS.map((t) => ({
+  ...t,
+  username: deriveDefaultTeacherUsername(t),
+  role: resolveTeacherRole(t),
+}));
 
 const BLOCKED_CORE_NAMES = new Set([
   'นูรีซัน เจ๊ะมามะ',
@@ -284,9 +321,31 @@ export function deduplicateTeachers(list: Teacher[]): Teacher[] {
     if (!rawTeacher || !rawTeacher.name || isBlockedPersonName(rawTeacher.name)) continue;
     const cleanName = normalizeTeacherBaseName(rawTeacher.name);
     const defaultMatch = DEFAULT_TEACHER_BY_ID.get(rawTeacher.id) || DEFAULT_TEACHER_BY_CLEAN_NAME.get(cleanName);
+    const mergedEmail = rawTeacher.email?.trim() || defaultMatch?.email || undefined;
+    const mergedHomeroomId = rawTeacher.homeroomClassroomId || defaultMatch?.homeroomClassroomId;
+    const mergedRole = resolveTeacherRole({
+      id: rawTeacher.id,
+      role: rawTeacher.role || defaultMatch?.role,
+      email: mergedEmail,
+      homeroomClassroomId: mergedHomeroomId,
+    });
+    const mergedUsername =
+      rawTeacher.username?.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '') ||
+      defaultMatch?.username ||
+      deriveDefaultTeacherUsername({
+        id: rawTeacher.id,
+        name: rawTeacher.name,
+        email: mergedEmail,
+      });
+
     const t: Teacher = {
       ...rawTeacher,
-      email: rawTeacher.email?.trim() || defaultMatch?.email || undefined,
+      email: mergedEmail,
+      username: mergedUsername,
+      role: mergedRole,
+      homeroomClassroomId: mergedHomeroomId,
+      homeroomClassName: rawTeacher.homeroomClassName || defaultMatch?.homeroomClassName,
+      roleTitle: rawTeacher.roleTitle || defaultMatch?.roleTitle,
     };
 
     const existing = map.get(cleanName);
@@ -294,18 +353,60 @@ export function deduplicateTeachers(list: Teacher[]): Teacher[] {
       map.set(cleanName, t);
     } else {
       const mergedSignature = existing.signatureUrl || t.signatureUrl;
-      const mergedEmail = existing.email || t.email;
+      const combEmail = existing.email || t.email;
+      const combUsername = existing.username || t.username;
+      const combHasPassword = Boolean(existing.hasPassword || t.hasPassword);
+      const combPasswordUpdatedAt = existing.passwordUpdatedAt || t.passwordUpdatedAt;
+      const combRole: TeacherRole =
+        existing.role === 'admin' || t.role === 'admin'
+          ? 'admin'
+          : existing.homeroomClassroomId || t.homeroomClassroomId
+          ? 'homeroom'
+          : existing.role || t.role || 'teacher';
+
       // If candidate is a homeroom teacher and existing is not, prioritize homeroom teacher!
       if (t.homeroomClassroomId && !existing.homeroomClassroomId) {
-        map.set(cleanName, { ...t, email: mergedEmail, signatureUrl: mergedSignature });
+        map.set(cleanName, {
+          ...t,
+          email: combEmail,
+          username: combUsername,
+          role: combRole,
+          hasPassword: combHasPassword,
+          passwordUpdatedAt: combPasswordUpdatedAt,
+          signatureUrl: mergedSignature,
+        });
       } else if (!existing.homeroomClassroomId && !t.homeroomClassroomId) {
         if ((t.email || t.roleTitle) && (!existing.email && !existing.roleTitle)) {
-          map.set(cleanName, { ...t, email: mergedEmail, signatureUrl: mergedSignature });
+          map.set(cleanName, {
+            ...t,
+            email: combEmail,
+            username: combUsername,
+            role: combRole,
+            hasPassword: combHasPassword,
+            passwordUpdatedAt: combPasswordUpdatedAt,
+            signatureUrl: mergedSignature,
+          });
         } else {
-          map.set(cleanName, { ...existing, email: mergedEmail, signatureUrl: mergedSignature });
+          map.set(cleanName, {
+            ...existing,
+            email: combEmail,
+            username: combUsername,
+            role: combRole,
+            hasPassword: combHasPassword,
+            passwordUpdatedAt: combPasswordUpdatedAt,
+            signatureUrl: mergedSignature,
+          });
         }
       } else {
-        map.set(cleanName, { ...existing, email: mergedEmail, signatureUrl: mergedSignature });
+        map.set(cleanName, {
+          ...existing,
+          email: combEmail,
+          username: combUsername,
+          role: combRole,
+          hasPassword: combHasPassword,
+          passwordUpdatedAt: combPasswordUpdatedAt,
+          signatureUrl: mergedSignature,
+        });
       }
     }
   }
@@ -319,8 +420,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   schoolName: 'โรงเรียนบ้านบางมะรวด',
   subDistrict: 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษาปัตตานี เขต 1',
   developerName: 'นายลุกมาน ดอเลาะ',
-  spreadsheetId: '',
-  spreadsheetUrl: '',
+  spreadsheetId: TARGET_SPREADSHEET_ID,
+  spreadsheetUrl: TARGET_SPREADSHEET_URL,
   sheetName: 'บันทึกการสอน',
   adminPin: '1234',
   currentSemester: 'ภาคเรียนที่ 2',
@@ -332,4 +433,5 @@ export const DEFAULT_CONFIG: AppConfig = {
   gasWebAppUrl: ((import.meta as any).env?.VITE_GAS_WEB_APP_URL || '').trim(),
   disableFirestore: Boolean(((import.meta as any).env?.VITE_GAS_WEB_APP_URL || '').trim()),
   requireGoogleLogin: false,
+  requireCredentialLogin: true,
 };

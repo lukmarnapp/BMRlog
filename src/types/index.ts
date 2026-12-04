@@ -13,14 +13,39 @@ export interface Student {
   classroomId: string;
 }
 
+export type TeacherRole = 'admin' | 'homeroom' | 'teacher';
+
 export interface Teacher {
   id: string;
   name: string; // ชื่อ-นามสกุลครู เช่น นายลุกมาน ดอเลาะ
   email?: string; // เช่น lukmarn.doloh@bangmaruad.ac.th
+  username?: string; // ชื่อผู้ใช้สำหรับเข้าสู่ระบบ เช่น admin, hassan.haw
+  role?: TeacherRole; // สิทธิ์การใช้งาน: admin | homeroom | teacher
+  hasPassword?: boolean; // สถานะว่าตั้งรหัสผ่านแล้วหรือยัง (ไม่เก็บหรือส่งรหัสผ่านจริง)
+  passwordUpdatedAt?: string; // ISO timestamp ล่าสุดที่ตั้ง/เปลี่ยนรหัสผ่าน
   homeroomClassroomId?: string; // รหัสห้องที่ประจำชั้น เช่น 'm1_1'
   homeroomClassName?: string; // ชื่อห้อง เช่น 'ม.1/1'
   roleTitle?: string; // เช่น ครูประจำชั้นมัธยมศึกษาปีที่ 1/1
   signatureUrl?: string; // Data URL รูปลายเซ็นครู (PNG/JPG)
+}
+
+export interface AuthSessionUser {
+  id: string;
+  name: string;
+  username: string;
+  role: TeacherRole;
+  email?: string;
+  homeroomClassroomId?: string;
+  homeroomClassName?: string;
+  roleTitle?: string;
+}
+
+export interface AuthStatusInfo {
+  hasAdminAccount: boolean;
+  hasEnvAdminBootPassword: boolean;
+  teacherAccountsCount: number;
+  totalTeachers: number;
+  mode?: 'server' | 'gas';
 }
 
 export interface Classroom {
@@ -90,5 +115,6 @@ export interface AppConfig {
   dataVersion?: string;
   gasWebAppUrl?: string; // URL ของ Google Apps Script Web App (.../exec)
   disableFirestore?: boolean; // ปิดการใช้ Firestore เพื่อใช้งานผ่าน Google Sheet + Script ฟรี 100%
-  requireGoogleLogin?: boolean; // บังคับล็อกอิน Google ก่อนเข้าใช้งานหรือไม่ (ค่าเริ่มต้น false = เลือกชื่อหน้าแรกได้เลย)
+  requireGoogleLogin?: boolean; // บังคับล็อกอิน Google ก่อนเข้าใช้งานหรือไม่
+  requireCredentialLogin?: boolean; // บังคับเข้าสู่ระบบด้วย User / Password ตามสิทธิ์ครู/ครูประจำชั้น/แอดมิน
 }

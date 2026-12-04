@@ -11,8 +11,21 @@ import {
   deduplicateStudents,
   filterBlockedPeople,
   resolveOfficialThaiTeacherNameByEmail,
+  TARGET_SPREADSHEET_ID,
+  TARGET_SPREADSHEET_URL,
 } from './data/initialData';
-import { Period, Classroom, Student, Teacher, TeachingLog, AppConfig, DeletedLogTombstone } from './types';
+import {
+  Period,
+  Classroom,
+  Student,
+  Teacher,
+  TeachingLog,
+  AppConfig,
+  DeletedLogTombstone,
+  AuthSessionUser,
+  AuthStatusInfo,
+  TeacherRole,
+} from './types';
 import { initAuth, googleSignIn, logout as fbLogout, getRememberedAuthUser } from './services/firebase';
 import { ensureCameraPermissionOnce } from './utils/cameraPermission';
 import {
@@ -49,6 +62,10 @@ import {
   saveTeachingLogToGas,
   deleteTeachingLogInGas,
   saveConfigToGas,
+  fetchAuthStatusFromGas,
+  claimAdminInGas,
+  loginWithCredentialsInGas,
+  changeOwnPasswordInGas,
   GasAllDataResponse,
 } from './services/gasSheetsSync';
 import { Navbar } from './components/Navbar';
@@ -56,7 +73,18 @@ import { SecureTeacherLogin } from './components/SecureTeacherLogin';
 import { ShareQrModal } from './components/ShareQrModal';
 import { ChunkErrorBoundary } from './components/ChunkErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
-import { Wifi, WifiOff, CloudUpload, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
+import {
+  Wifi,
+  WifiOff,
+  CloudUpload,
+  CheckCircle2,
+  Loader2,
+  AlertTriangle,
+  KeyRound,
+  X,
+  Eye,
+  EyeOff,
+} from 'lucide-react';
 
 const TeacherLogForm = lazyWithRetry(() =>
   import('./components/TeacherLogForm').then((m) => ({ default: m.TeacherLogForm }))
@@ -220,7 +248,32 @@ export default function App() {
   const isPullingSheetRef = useRef<boolean>(false);
   const loginSyncBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Auth state (restores optimistically from localStorage on frame 1 so app opens immediately)
+  // Auth state (credential tokens & user session live strictly in React memory, never in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  authTokenRef.current = authToken;
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const authUserRef = useRef<AuthSessionUser | null>(null);
+  authUserRef.current = authUser;
+  const [authStatus, setAuthStatus] = useState<AuthStatusInfo | null>(null);
+  const [isCredentialLoading, setIsCredentialLoading] = useState<boolean>(false);
+
+  // Self-service Change Password Modal State
+  const [changePwModalOpen, setChangePwModalOpen] = useState<boolean>(false);
+  const [cpCurrentPw, setCpCurrentPw] = useState<string>('');
+  const [cpNewPw, setCpNewPw] = useState<string>('');
+  const [cpConfirmPw, setCpConfirmPw] = useState<string>('');
+  const [cpShowPw, setCpShowPw] = useState<boolean>(false);
+  const [cpError, setCpError] = useState<string | null>(null);
+  const [cpSuccess, setCpSuccess] = useState<string | null>(null);
+  const [isChangingPw, setIsChangingPw] = useState<boolean>(false);
+
+  const getApiAuthHeaders = (extra?: Record<string, string>): Record<string, string> => ({
+    ...(authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : {}),
+    ...(extra || {}),
+  });
+
+  // Google auth state (restores optimistically from localStorage on frame 1 when Firebase is used)
   const [googleUser, setGoogleUser] = useState<any>(() => {
     const remembered = getRememberedAuthUser();
     return remembered
@@ -238,13 +291,10 @@ export default function App() {
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [hasNewVersion, setHasNewVersion] = useState<boolean>(false);
 
-  // Check if current user is the administrator (นายลุกมาน ดอเลาะ)
+  // Administrator & Role resolution
   const ADMIN_EMAIL = 'lukmarn.doloh@bangmaruad.ac.th';
   const UNASSIGNED_HOMEROOM_TEST_EMAILS = new Set(['deputy.lukmarn@bangmaruad.ac.th']);
-  const userEmail = (googleUser?.email || '').toLowerCase().trim();
-  const isAdmin = userEmail === ADMIN_EMAIL || isAdminUnlocked;
-  const isAdminRef = useRef<boolean>(isAdmin);
-  isAdminRef.current = isAdmin;
+  const userEmail = (authUser?.email || googleUser?.email || '').toLowerCase().trim();
 
   // App Master Data (initialized from localStorage or default)
   const [periods, setPeriods] = useState<Period[]>(() => {
@@ -328,7 +378,15 @@ export default function App() {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.CONFIG);
       if (saved) {
-        base = { ...DEFAULT_CONFIG, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        base = {
+          ...DEFAULT_CONFIG,
+          ...parsed,
+          spreadsheetId: parsed.spreadsheetId || TARGET_SPREADSHEET_ID,
+          spreadsheetUrl: parsed.spreadsheetUrl || TARGET_SPREADSHEET_URL,
+          requireCredentialLogin:
+            parsed.requireCredentialLogin !== undefined ? parsed.requireCredentialLogin : true,
+        };
       }
     } catch {}
     if (typeof window !== 'undefined') {
@@ -350,6 +408,14 @@ export default function App() {
   });
   const configRef = useRef<AppConfig>(config);
   configRef.current = config;
+
+  // Derived role & privilege check (strictly enforces authUser role when credential mode is active)
+  const isCredentialMode = Boolean(authUser) || config.requireCredentialLogin !== false;
+  const isAdmin = authUser
+    ? authUser.role === 'admin'
+    : !isCredentialMode && (userEmail === ADMIN_EMAIL || isAdminUnlocked);
+  const isAdminRef = useRef<boolean>(isAdmin);
+  isAdminRef.current = isAdmin;
 
   // Clean ?gasUrl= query param from browser address bar after bootstrap
   useEffect(() => {
@@ -413,24 +479,42 @@ export default function App() {
 
   const isHomeroomTeacher = Boolean(homeroomClassroomId) || UNASSIGNED_HOMEROOM_TEST_EMAILS.has(userEmail);
 
+  const effectiveHomeroomClassroomId = authUser
+    ? authUser.role === 'homeroom'
+      ? authUser.homeroomClassroomId || homeroomClassroomId
+      : undefined
+    : homeroomClassroomId;
+  const effectiveIsHomeroomTeacher = authUser
+    ? authUser.role === 'homeroom' && Boolean(effectiveHomeroomClassroomId)
+    : isHomeroomTeacher;
+  const effectiveHomeroomClassName =
+    authUser?.homeroomClassName ||
+    classrooms.find((c) => c.id === effectiveHomeroomClassroomId)?.name;
+  const userRole: TeacherRole = isAdmin
+    ? 'admin'
+    : effectiveIsHomeroomTeacher
+    ? 'homeroom'
+    : 'teacher';
+  const isTeacherIdentityLocked = Boolean(authUser && authUser.role !== 'admin');
+
   const firestoreLogScope = useMemo<FirestoreLogScope>(() => {
-    if (isAdmin || UNASSIGNED_HOMEROOM_TEST_EMAILS.has(userEmail)) {
-      return { role: 'admin', email: googleUser?.email || userEmail };
+    if (isAdmin || (!authUser && UNASSIGNED_HOMEROOM_TEST_EMAILS.has(userEmail))) {
+      return { role: 'admin', email: authUser?.email || googleUser?.email || userEmail };
     }
-    if (homeroomClassroomId) {
+    if (effectiveHomeroomClassroomId) {
       return {
         role: 'homeroom',
-        email: googleUser?.email || userEmail,
+        email: authUser?.email || googleUser?.email || userEmail,
         teacherName,
-        classroomId: homeroomClassroomId,
+        classroomId: effectiveHomeroomClassroomId,
       };
     }
     return {
       role: 'teacher',
-      email: googleUser?.email || userEmail,
+      email: authUser?.email || googleUser?.email || userEmail,
       teacherName,
     };
-  }, [isAdmin, userEmail, googleUser?.email, homeroomClassroomId, teacherName]);
+  }, [isAdmin, authUser, userEmail, googleUser?.email, effectiveHomeroomClassroomId, teacherName]);
 
   const firestoreLogScopeRef = useRef<FirestoreLogScope>(firestoreLogScope);
   firestoreLogScopeRef.current = firestoreLogScope;
@@ -440,12 +524,12 @@ export default function App() {
   // Homeroom teacher: form, history, dashboard
   // Regular teacher: form, history
   useEffect(() => {
-    if (!isAdmin && !isHomeroomTeacher && (currentTab === 'dashboard' || currentTab === 'settings')) {
+    if (!isAdmin && !effectiveIsHomeroomTeacher && (currentTab === 'dashboard' || currentTab === 'settings')) {
       setCurrentTab('form');
-    } else if (!isAdmin && isHomeroomTeacher && currentTab === 'settings') {
+    } else if (!isAdmin && effectiveIsHomeroomTeacher && currentTab === 'settings') {
       setCurrentTab('dashboard');
     }
-  }, [isAdmin, isHomeroomTeacher, currentTab]);
+  }, [isAdmin, effectiveIsHomeroomTeacher, currentTab]);
 
   // Teaching Logs - Initial state is clean & empty; also filters out any known deleted tombstones or pre-clear records
   const [logs, setLogs] = useState<TeachingLog[]>(() => {
@@ -687,11 +771,13 @@ export default function App() {
         if (!forceRetry && getFirestoreQuotaStatus().writeExhausted) break;
         const ok = await saveTeachingLogToFirestore(pendingLog, forceRetry).catch(() => false);
         if (ok) {
-          fetch('/api/logs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(pendingLog),
-          }).catch(() => {});
+          if (authTokenRef.current) {
+            fetch('/api/logs', {
+              method: 'POST',
+              headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify(pendingLog),
+            }).catch(() => {});
+          }
           if (hasCloudSnapshotRef.current) {
             pendingLocalUpsertsRef.current.delete(pendingLog.id);
             changed = true;
@@ -726,10 +812,10 @@ export default function App() {
       return;
     }
     // Push to server only when admin actively modified students
-    if (isAdminRef.current) {
+    if (isAdminRef.current && authTokenRef.current) {
       fetch('/api/students', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           students,
           updatedBy: 'lukmarn.doloh@bangmaruad.ac.th',
@@ -745,10 +831,10 @@ export default function App() {
       skipNextTeacherPostRef.current = false;
       return;
     }
-    if (isAdminRef.current && teachers.length > 0) {
+    if (isAdminRef.current && authTokenRef.current && teachers.length > 0) {
       fetch('/api/teachers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ teachers }),
       }).catch(() => {});
     }
@@ -809,6 +895,62 @@ export default function App() {
     ensureCameraPermissionOnce();
   }, []);
 
+  const exchangeGoogleTokenForSession = async (fbUser: any, gToken: string | null) => {
+    if (!fbUser) return;
+    if (authTokenRef.current && authUserRef.current) return;
+
+    const fbEmail = (fbUser.email || '').toLowerCase().trim();
+    if (gToken) {
+      try {
+        const res = await fetch('/api/auth/google-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accessToken: gToken }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && data?.user && data?.token) {
+            lastServerEtagRef.current = '';
+            setAuthToken(data.token);
+            setAuthUser(data.user);
+            setTeacherName(data.user.name);
+            return;
+          }
+        } else if (res.status === 401 || res.status === 403) {
+          const errData = await res.json().catch(() => ({}));
+          if (errData?.message) setAuthErrorMessage(errData.message);
+          return;
+        }
+      } catch {
+        // Static host fallback below
+      }
+    }
+
+    // Static host fallback when /api/auth/google-login is unavailable
+    if (fbEmail && !authUserRef.current) {
+      const matched = teachersRef.current.find(
+        (t) => t.email && t.email.toLowerCase().trim() === fbEmail
+      );
+      const isAdm = fbEmail === ADMIN_EMAIL;
+      const resolvedName = resolveThaiTeacherName(fbUser, teachersRef.current);
+      const role: TeacherRole = isAdm
+        ? 'admin'
+        : matched?.homeroomClassroomId
+        ? 'homeroom'
+        : 'teacher';
+      setAuthUser({
+        id: matched?.id || `g_${fbUser.uid || 'user'}`,
+        name: resolvedName,
+        username: matched?.username || fbEmail.split('@')[0],
+        role,
+        email: fbEmail,
+        homeroomClassroomId: matched?.homeroomClassroomId,
+        homeroomClassName: matched?.homeroomClassName,
+        roleTitle: matched?.roleTitle,
+      });
+    }
+  };
+
   // Firebase auth initialization (runs in background while UI renders immediately)
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -816,9 +958,12 @@ export default function App() {
         setGoogleUser(user);
         setAccessToken(token);
         setAuthErrorMessage(null);
-        const resolvedName = resolveThaiTeacherName(user, teachersRef.current);
-        setTeacherName(resolvedName);
+        if (!authUserRef.current) {
+          const resolvedName = resolveThaiTeacherName(user, teachersRef.current);
+          setTeacherName(resolvedName);
+        }
         ensureCameraPermissionOnce();
+        void exchangeGoogleTokenForSession(user, token);
 
         const justSignedInInteractively =
           lastSyncedLoginUidRef.current === user.uid &&
@@ -934,11 +1079,13 @@ export default function App() {
         pendingLocalUpsertsRef.current.set(syncedLog.id, syncedLog);
         reconcileLogsState();
         await updateLogSyncStatusInFirestore(log.id, true);
-        fetch(`/api/logs/${log.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: log.updatedAt }),
-        }).catch(() => {});
+        if (authTokenRef.current) {
+          fetch(`/api/logs/${log.id}`, {
+            method: 'PUT',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: log.updatedAt }),
+          }).catch(() => {});
+        }
         successCount++;
       } catch (err: any) {
         console.warn('Auto-sync upsert log failed:', log.id, err);
@@ -981,11 +1128,13 @@ export default function App() {
 
     if (ackedDeleteIds.length > 0) {
       persistTombstones();
-      fetch('/api/deleted-logs/ack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: ackedDeleteIds }),
-      }).catch(() => {});
+      if (authTokenRef.current) {
+        fetch('/api/deleted-logs/ack', {
+          method: 'POST',
+          headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ ids: ackedDeleteIds }),
+        }).catch(() => {});
+      }
     }
 
     if (successCount > 0) {
@@ -1167,14 +1316,22 @@ export default function App() {
     if (data.config) {
       setConfig((prev) => ({
         ...prev,
-        spreadsheetId: data.config.spreadsheetId || prev.spreadsheetId,
-        spreadsheetUrl: data.config.spreadsheetUrl || prev.spreadsheetUrl,
+        spreadsheetId: data.config.spreadsheetId || prev.spreadsheetId || TARGET_SPREADSHEET_ID,
+        spreadsheetUrl: data.config.spreadsheetUrl || prev.spreadsheetUrl || TARGET_SPREADSHEET_URL,
         sheetName: data.config.sheetName || prev.sheetName,
         schoolName: data.config.schoolName || prev.schoolName,
         logsClearedAt: data.config.logsClearedAt || prev.logsClearedAt,
         gasWebAppUrl: prev.gasWebAppUrl || data.config.gasWebAppUrl || '',
         disableFirestore:
           prev.gasWebAppUrl ? prev.disableFirestore : Boolean(data.config.disableFirestore ?? prev.disableFirestore),
+        requireGoogleLogin:
+          data.config.requireGoogleLogin !== undefined
+            ? Boolean(data.config.requireGoogleLogin)
+            : prev.requireGoogleLogin,
+        requireCredentialLogin:
+          data.config.requireCredentialLogin !== undefined
+            ? Boolean(data.config.requireCredentialLogin)
+            : prev.requireCredentialLogin,
       }));
     }
 
@@ -1192,20 +1349,32 @@ export default function App() {
       const dedupedCentral = deduplicateTeachers(data.teachers);
       skipNextTeacherPostRef.current = true;
       setTeachers((prev) => {
-        if (!isAdminRef.current) {
-          return dedupedCentral.length >= DEFAULT_TEACHERS.length ? dedupedCentral : DEFAULT_TEACHERS;
-        }
         const cleanPrev = deduplicateTeachers(prev);
+        const prevMap = new Map(cleanPrev.map((t) => [t.id, t]));
+        if (!isAdminRef.current) {
+          const base = dedupedCentral.length >= DEFAULT_TEACHERS.length ? dedupedCentral : DEFAULT_TEACHERS;
+          return base.map((t) => {
+            const oldT = prevMap.get(t.id);
+            return {
+              ...t,
+              signatureUrl: t.signatureUrl || oldT?.signatureUrl,
+            };
+          });
+        }
         if (cleanPrev.length < DEFAULT_TEACHERS.length) {
           return DEFAULT_TEACHERS;
         }
         const centralMap = new Map(dedupedCentral.map((t) => [t.id, t]));
         return cleanPrev.map((t) => {
           const centralT = centralMap.get(t.id);
-          if (!t.signatureUrl && centralT?.signatureUrl) {
-            return { ...t, signatureUrl: centralT.signatureUrl };
-          }
-          return t;
+          return {
+            ...t,
+            username: centralT?.username || t.username,
+            role: centralT?.role || t.role,
+            hasPassword: centralT?.hasPassword !== undefined ? centralT.hasPassword : t.hasPassword,
+            passwordUpdatedAt: centralT?.passwordUpdatedAt || t.passwordUpdatedAt,
+            signatureUrl: t.signatureUrl || centralT?.signatureUrl,
+          };
         });
       });
     }
@@ -1213,7 +1382,7 @@ export default function App() {
     if (Array.isArray(data.deletedLogs) && data.deletedLogs.length > 0) {
       ingestIncomingTombstones(data.deletedLogs);
     }
-    if (Array.isArray(data.logs)) {
+    if (data.authenticated !== false && Array.isArray(data.logs)) {
       hasServerDataRef.current = true;
       serverLogsRef.current = data.logs;
       reconcileLogsState();
@@ -1319,6 +1488,10 @@ export default function App() {
           data.config?.requireGoogleLogin !== undefined
             ? data.config.requireGoogleLogin
             : prev.requireGoogleLogin,
+        requireCredentialLogin:
+          data.config?.requireCredentialLogin !== undefined
+            ? data.config.requireCredentialLogin
+            : prev.requireCredentialLogin,
       }));
     }
 
@@ -1521,7 +1694,10 @@ export default function App() {
     try {
       // Pull backup snapshot from central Express server (0 Firestore Read Units)
       try {
-        const serverRes = await fetch('/api/app-data', { cache: 'no-store' });
+        const serverRes = await fetch('/api/app-data', {
+          cache: 'no-store',
+          headers: getApiAuthHeaders(),
+        });
         if (serverRes.ok) {
           const serverData = await serverRes.json();
           if (serverData) applyServerAppData(serverData);
@@ -1608,18 +1784,56 @@ export default function App() {
     }
   };
 
-  // Real-time Quota Subscription & Secondary API polling fallback (Firestore listeners wait for authentication)
+  // Refresh auth status (checks server first, then GAS fallback)
+  const refreshAuthStatus = async () => {
+    try {
+      const res = await fetch('/api/auth/status', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) {
+          setAuthStatus({
+            hasAdminAccount: Boolean(data.hasAdminAccount),
+            hasEnvAdminBootPassword: Boolean(data.hasEnvAdminBootPassword),
+            teacherAccountsCount: Number(data.teacherAccountsCount || 0),
+            totalTeachers: Number(data.totalTeachers || 0),
+            mode: 'server',
+          });
+          return;
+        }
+      }
+    } catch {
+      // Static host fallback below
+    }
+
+    const gasUrl = configRef.current.gasWebAppUrl;
+    if (isValidGasWebAppUrl(gasUrl) && gasUrl) {
+      try {
+        const gasStatus = await fetchAuthStatusFromGas(gasUrl);
+        if (gasStatus) {
+          setAuthStatus({
+            hasAdminAccount: Boolean(gasStatus.hasAdminAccount),
+            hasEnvAdminBootPassword: Boolean(gasStatus.hasEnvAdminBootPassword),
+            teacherAccountsCount: Number(gasStatus.teacherAccountsCount || 0),
+            totalTeachers: Number(gasStatus.totalTeachers || 0),
+            mode: 'gas',
+          });
+        }
+      } catch {}
+    }
+  };
+
+  // Real-time Quota Subscription & Secondary API polling fallback
   useEffect(() => {
     const unsubQuota = subscribeFirestoreQuotaStatus(setFirestoreQuotaStatus);
+    void refreshAuthStatus();
 
-    // Secondary API polling fallback with ETag 304 support (transfers 0 bytes when unchanged)
+    // Secondary API polling fallback with ETag 304 support
     let isMounted = true;
     const fetchCentralData = async () => {
       try {
-        const headers: Record<string, string> = {};
-        if (lastServerEtagRef.current) {
-          headers['If-None-Match'] = lastServerEtagRef.current;
-        }
+        const headers = getApiAuthHeaders(
+          lastServerEtagRef.current ? { 'If-None-Match': lastServerEtagRef.current } : undefined
+        );
         const res = await fetch('/api/app-data', { headers });
         if (res.status === 304 || !res.ok) return;
         const etag = res.headers.get('ETag');
@@ -1627,7 +1841,7 @@ export default function App() {
         const data = await res.json();
         if (!isMounted) return;
         applyServerAppData(data);
-      } catch (err) {
+      } catch {
         // Fallback to local storage gracefully if offline
       }
     };
@@ -1641,7 +1855,11 @@ export default function App() {
       unsubQuota();
       detachFirestoreListeners();
     };
-  }, []);
+  }, [authToken]);
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, [config.gasWebAppUrl]);
 
   // Dedicated manual sync for teachers to pull latest student roster from admin / GAS / Firestore
   const handleSyncStudentsFromAdmin = async (): Promise<{ success: boolean; count: number; message: string }> => {
@@ -1679,7 +1897,9 @@ export default function App() {
       }
 
       // 3. Fallback to server API
-      const res = await fetch('/api/admin-students');
+      const res = await fetch('/api/admin-students', {
+        headers: getApiAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         const apiStudents = deduplicateStudents(Array.isArray(data.students) ? data.students : []);
@@ -1728,6 +1948,202 @@ export default function App() {
     }
   }, [accessToken, config.spreadsheetId, config.gasWebAppUrl, isOnline, logs, tombstoneVersion]);
 
+  const handleCredentialLogin = async (username: string, password: string) => {
+    setAuthErrorMessage(null);
+    setIsCredentialLoading(true);
+    try {
+      let handledByServer = false;
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        if (res.status !== 404) {
+          const data = await res.json();
+          if (!res.ok || !data?.success || !data?.user) {
+            throw new Error(data?.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+          }
+          handledByServer = true;
+          lastServerEtagRef.current = '';
+          authTokenRef.current = data.token || null;
+          setAuthToken(data.token || null);
+          setAuthUser(data.user);
+          setTeacherName(data.user.name);
+          setCurrentTab(data.user.role === 'homeroom' ? 'dashboard' : 'form');
+          ensureCameraPermissionOnce();
+          void handleRefreshLogs();
+        }
+      } catch (err: any) {
+        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+
+      if (!handledByServer) {
+        const gasUrl = configRef.current.gasWebAppUrl;
+        if (!isValidGasWebAppUrl(gasUrl) || !gasUrl) {
+          throw new Error('ไม่สามารถติดต่อเซิร์ฟเวอร์หรือ Google Script URL ได้');
+        }
+        const gasRes = await loginWithCredentialsInGas(gasUrl, { username, password });
+        if (!gasRes?.success || !gasRes?.user) {
+          throw new Error(gasRes?.error || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+        }
+        if (Array.isArray(gasRes.teachers) && gasRes.teachers.length > 0) {
+          setTeachers(deduplicateTeachers(gasRes.teachers));
+        }
+        setAuthUser(gasRes.user);
+        setTeacherName(gasRes.user.name);
+        setCurrentTab(gasRes.user.role === 'homeroom' ? 'dashboard' : 'form');
+        ensureCameraPermissionOnce();
+        void syncFromGas({ full: true, silent: true });
+      }
+    } catch (err: any) {
+      setAuthErrorMessage(err?.message || 'เข้าสู่ระบบไม่สำเร็จ โปรดตรวจสอบชื่อผู้ใช้และรหัสผ่าน');
+    } finally {
+      setIsCredentialLoading(false);
+    }
+  };
+
+  const handleClaimAdmin = async (username: string, password: string) => {
+    setAuthErrorMessage(null);
+    setIsCredentialLoading(true);
+    try {
+      let handledByServer = false;
+      try {
+        const res = await fetch('/api/auth/claim-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        if (res.status !== 404) {
+          const data = await res.json();
+          if (!res.ok || !data?.success || !data?.user) {
+            throw new Error(data?.message || 'ไม่สามารถตั้งค่าบัญชีแอดมินได้');
+          }
+          handledByServer = true;
+          lastServerEtagRef.current = '';
+          authTokenRef.current = data.token || null;
+          setAuthToken(data.token || null);
+          setAuthUser(data.user);
+          setTeacherName(data.user.name);
+          setAuthStatus((prev) => ({
+            hasAdminAccount: true,
+            hasEnvAdminBootPassword: prev?.hasEnvAdminBootPassword || false,
+            teacherAccountsCount: Math.max(1, prev?.teacherAccountsCount || 1),
+            totalTeachers: prev?.totalTeachers || teachersRef.current.length,
+            mode: 'server',
+          }));
+          setCurrentTab('settings');
+          ensureCameraPermissionOnce();
+          void handleRefreshLogs();
+        }
+      } catch (err: any) {
+        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+
+      if (!handledByServer) {
+        const gasUrl = configRef.current.gasWebAppUrl;
+        if (!isValidGasWebAppUrl(gasUrl) || !gasUrl) {
+          throw new Error('ไม่สามารถติดต่อเซิร์ฟเวอร์หรือ Google Script URL ได้');
+        }
+        const gasRes = await claimAdminInGas(gasUrl, { username, password });
+        if (!gasRes?.success || !gasRes?.user) {
+          throw new Error(gasRes?.error || 'ไม่สามารถตั้งค่าบัญชีแอดมินได้');
+        }
+        if (Array.isArray(gasRes.teachers) && gasRes.teachers.length > 0) {
+          setTeachers(deduplicateTeachers(gasRes.teachers));
+        }
+        setAuthUser(gasRes.user);
+        setTeacherName(gasRes.user.name);
+        setAuthStatus((prev) => ({
+          hasAdminAccount: true,
+          hasEnvAdminBootPassword: false,
+          teacherAccountsCount: 1,
+          totalTeachers: prev?.totalTeachers || teachersRef.current.length,
+          mode: 'gas',
+        }));
+        setCurrentTab('settings');
+        ensureCameraPermissionOnce();
+        void syncFromGas({ full: true, silent: true });
+      }
+    } catch (err: any) {
+      setAuthErrorMessage(err?.message || 'ตั้งค่าบัญชีแอดมินไม่สำเร็จ');
+    } finally {
+      setIsCredentialLoading(false);
+    }
+  };
+
+  const handleChangeOwnPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUser) return;
+    setCpError(null);
+    setCpSuccess(null);
+
+    if (cpNewPw.length < 6) {
+      setCpError('รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+    if (cpNewPw !== cpConfirmPw) {
+      setCpError('รหัสผ่านใหม่และการยืนยันรหัสผ่านไม่ตรงกัน');
+      return;
+    }
+
+    setIsChangingPw(true);
+    try {
+      let handledByServer = false;
+      if (authTokenRef.current) {
+        try {
+          const res = await fetch('/api/auth/change-password', {
+            method: 'POST',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              currentPassword: cpCurrentPw,
+              newPassword: cpNewPw,
+            }),
+          });
+          if (res.status !== 404) {
+            const data = await res.json();
+            if (!res.ok || !data?.success) {
+              throw new Error(data?.message || 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
+            }
+            handledByServer = true;
+          }
+        } catch (err: any) {
+          if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+            throw err;
+          }
+        }
+      }
+
+      if (!handledByServer) {
+        const gasUrl = configRef.current.gasWebAppUrl;
+        if (!isValidGasWebAppUrl(gasUrl) || !gasUrl) {
+          throw new Error('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์หรือ Google Script URL เพื่อเปลี่ยนรหัสผ่านได้');
+        }
+        const gasRes = await changeOwnPasswordInGas(gasUrl, {
+          username: authUser.username,
+          currentPassword: cpCurrentPw,
+          newPassword: cpNewPw,
+        });
+        if (!gasRes?.success) {
+          throw new Error(gasRes?.error || 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
+        }
+      }
+
+      setCpCurrentPw('');
+      setCpNewPw('');
+      setCpConfirmPw('');
+      setCpSuccess('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว และซิงค์ข้อมูลแล้ว');
+    } catch (err: any) {
+      setCpError(err?.message || 'เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน');
+    } finally {
+      setIsChangingPw(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setAuthErrorMessage(null);
     try {
@@ -1743,6 +2159,7 @@ export default function App() {
         setAuthErrorMessage(null);
         const resolvedName = resolveThaiTeacherName(res.user, teachersRef.current);
         setTeacherName(resolvedName);
+        await exchangeGoogleTokenForSession(res.user, res.accessToken);
         ensureCameraPermissionOnce();
         void syncDatabaseOnLogin(res.user, {
           accessTokenOverride: res.accessToken,
@@ -1766,12 +2183,35 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (authTokenRef.current) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: getApiAuthHeaders(),
+      }).catch(() => {});
+    }
     lastSyncedLoginUidRef.current = null;
     detachFirestoreListeners();
     await fbLogout();
+    authTokenRef.current = null;
+    authUserRef.current = null;
+    setAuthToken(null);
+    setAuthUser(null);
     setGoogleUser(null);
     setAccessToken(null);
+    setIsAdminUnlocked(false);
+    serverLogsRef.current = [];
+    hasServerDataRef.current = false;
+    gasLogsRef.current = [];
+    hasGasDataRef.current = false;
+    cloudLogsRef.current = [];
+    hasCloudSnapshotRef.current = false;
+    lastServerEtagRef.current = '';
+    setLogs([]);
+    if (configRef.current.requireCredentialLogin !== false) {
+      setTeacherName('');
+    }
     setCurrentTab('form');
+    void refreshAuthStatus();
   };
 
   // Manual refresh for latest teaching logs & deletion tombstones from Google Apps Script / Firestore / Google Sheet / Server
@@ -1783,7 +2223,7 @@ export default function App() {
       configRef.current.disableFirestore
         ? Promise.resolve(null)
         : fetchTeachingLogsAndTombstonesFromFirestore(firestoreLogScopeRef.current),
-      fetch('/api/app-data').then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/app-data', { headers: getApiAuthHeaders() }).then((r) => (r.ok ? r.json() : null)),
       !hasGasApi && accessToken && configRef.current.spreadsheetId
         ? fetchTeachingLogsFromSheet(
             accessToken,
@@ -1836,11 +2276,13 @@ export default function App() {
     });
 
     // 2. Backup to central server
-    fetch('/api/logs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(stampedLog),
-    }).catch((err) => console.warn('Failed to post log to server:', err));
+    if (authTokenRef.current) {
+      fetch('/api/logs', {
+        method: 'POST',
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(stampedLog),
+      }).catch((err) => console.warn('Failed to post log to server:', err));
+    }
 
     const savedToFirestore = await firestoreSavePromise;
     if (savedToFirestore && hasCloudSnapshotRef.current) {
@@ -1864,11 +2306,13 @@ export default function App() {
         pendingLocalUpsertsRef.current.delete(syncedLog.id);
         persistPendingUpserts();
         reconcileLogsState();
-        fetch(`/api/logs/${syncedLog.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
-        }).catch(() => {});
+        if (authTokenRef.current) {
+          fetch(`/api/logs/${syncedLog.id}`, {
+            method: 'PUT',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
+          }).catch(() => {});
+        }
         return;
       } catch (err) {
         console.warn('GAS sync in handleSaveLog failed (queued for auto-retry):', err);
@@ -1895,11 +2339,13 @@ export default function App() {
           pendingLocalUpsertsRef.current.delete(syncedLog.id);
           persistPendingUpserts();
         }
-        fetch(`/api/logs/${syncedLog.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
-        }).catch(() => {});
+        if (authTokenRef.current) {
+          fetch(`/api/logs/${syncedLog.id}`, {
+            method: 'PUT',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
+          }).catch(() => {});
+        }
       } catch (err: any) {
         console.warn('Direct sheet sync in handleSaveLog failed (queued for auto-retry):', err);
         if (err?.status === 401 || err?.status === 403) {
@@ -1939,11 +2385,13 @@ export default function App() {
     });
 
     // 2. Update/upsert on central server
-    fetch(`/api/logs/${stampedLog.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(stampedLog),
-    }).catch((err) => console.warn('Failed to update log on server:', err));
+    if (authTokenRef.current) {
+      fetch(`/api/logs/${stampedLog.id}`, {
+        method: 'PUT',
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(stampedLog),
+      }).catch((err) => console.warn('Failed to update log on server:', err));
+    }
 
     const updatedInFirestore = await firestoreSavePromise;
     if (updatedInFirestore && hasCloudSnapshotRef.current) {
@@ -1969,11 +2417,13 @@ export default function App() {
         pendingLocalUpsertsRef.current.delete(syncedLog.id);
         persistPendingUpserts();
         reconcileLogsState();
-        fetch(`/api/logs/${syncedLog.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
-        }).catch(() => {});
+        if (authTokenRef.current) {
+          fetch(`/api/logs/${syncedLog.id}`, {
+            method: 'PUT',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
+          }).catch(() => {});
+        }
         return { sheetSynced: true };
       } catch (err: any) {
         console.warn('GAS update failed (queued for auto-sync):', err);
@@ -2004,11 +2454,13 @@ export default function App() {
           pendingLocalUpsertsRef.current.delete(syncedLog.id);
           persistPendingUpserts();
         }
-        fetch(`/api/logs/${syncedLog.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
-        }).catch(() => {});
+        if (authTokenRef.current) {
+          fetch(`/api/logs/${syncedLog.id}`, {
+            method: 'PUT',
+            headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ syncedToGoogleSheets: true, updatedAt: syncedLog.updatedAt }),
+          }).catch(() => {});
+        }
         return { sheetSynced: true };
       } catch (err: any) {
         console.warn('Failed to update row in central Google Sheet (queued for Admin auto-sync):', err);
@@ -2048,9 +2500,12 @@ export default function App() {
     );
 
     // 2. Delete on central server (records deletion tombstone too)
-    fetch(`/api/logs/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }).catch((err) => console.warn('Failed to delete log on server:', err));
+    if (authTokenRef.current) {
+      fetch(`/api/logs/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: getApiAuthHeaders(),
+      }).catch((err) => console.warn('Failed to delete log on server:', err));
+    }
 
     // 3. Delete immediately via GAS Web App if configured
     const gasUrl = configRef.current.gasWebAppUrl;
@@ -2065,11 +2520,13 @@ export default function App() {
             classroomName: targetClassroomName,
           });
           persistTombstones();
-          fetch('/api/deleted-logs/ack', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ids: [id] }),
-          }).catch(() => {});
+          if (authTokenRef.current) {
+            fetch('/api/deleted-logs/ack', {
+              method: 'POST',
+              headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ ids: [id] }),
+            }).catch(() => {});
+          }
           return { sheetDeleted: true, queuedForAdmin: false };
         }
       } catch (err) {
@@ -2095,11 +2552,13 @@ export default function App() {
             classroomName: targetClassroomName,
           });
           persistTombstones();
-          fetch('/api/deleted-logs/ack', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ids: [id] }),
-          }).catch(() => {});
+          if (authTokenRef.current) {
+            fetch('/api/deleted-logs/ack', {
+              method: 'POST',
+              headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ ids: [id] }),
+            }).catch(() => {});
+          }
           await deleteTeachingLogFromFirestore(id);
           return { sheetDeleted: true, queuedForAdmin: false };
         }
@@ -2139,25 +2598,37 @@ export default function App() {
       );
     }
 
-    fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(partial),
-    }).catch((err) => console.warn('Failed to update config on server:', err));
+    if (authTokenRef.current) {
+      fetch('/api/config', {
+        method: 'POST',
+        headers: getApiAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(partial),
+      }).catch((err) => console.warn('Failed to update config on server:', err));
+    }
   };
 
-  // Optional Google Auth Gate (disabled by default so teachers can select their name on the home screen without logging in)
-  if (config.requireGoogleLogin && !googleUser) {
+  // Authentication Gate (Credential login enabled by default; optional Google login enforcement)
+  const needsLogin =
+    (config.requireCredentialLogin !== false && !authUser) ||
+    (Boolean(config.requireGoogleLogin) && !googleUser);
+
+  if (needsLogin) {
     return (
       <>
         <SecureTeacherLogin
+          authStatus={authStatus}
+          teachers={teachers}
+          onCredentialLogin={handleCredentialLogin}
+          onClaimAdmin={handleClaimAdmin}
           onSignIn={handleGoogleSignIn}
-          isLoading={isSigningIn}
+          isLoading={isSigningIn || isCredentialLoading}
           errorMessage={authErrorMessage}
           onClearError={() => setAuthErrorMessage(null)}
           schoolName={config.schoolName}
           subDistrict={config.subDistrict}
           developerName={config.developerName}
+          spreadsheetId={config.spreadsheetId}
+          gasWebAppUrl={config.gasWebAppUrl}
           onOpenQrModal={() => setQrModalOpen(true)}
         />
         {qrModalOpen && (
@@ -2187,13 +2658,25 @@ export default function App() {
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
         googleUser={googleUser}
+        authUser={authUser}
+        userRole={userRole}
+        homeroomClassName={effectiveHomeroomClassName}
         onLogout={handleLogout}
         onGoogleSignIn={handleGoogleSignIn}
+        onOpenChangePassword={() => {
+          setCpCurrentPw('');
+          setCpNewPw('');
+          setCpConfirmPw('');
+          setCpError(null);
+          setCpSuccess(null);
+          setCpShowPw(false);
+          setChangePwModalOpen(true);
+        }}
         config={config}
         isAdminUnlocked={isAdminUnlocked}
         setIsAdminUnlocked={setIsAdminUnlocked}
         onOpenQrModal={() => setQrModalOpen(true)}
-        isHomeroomTeacher={isHomeroomTeacher}
+        isHomeroomTeacher={effectiveIsHomeroomTeacher}
         teacherName={teacherName}
       />
 
@@ -2351,6 +2834,9 @@ export default function App() {
               onChangeTeacherName={setTeacherName}
               googleUser={googleUser}
               accessToken={accessToken}
+              authToken={authToken}
+              isTeacherIdentityLocked={isTeacherIdentityLocked}
+              loggedInRole={userRole}
               onGoogleSignIn={handleGoogleSignIn}
               isSigningIn={isSigningIn}
               onSyncStudentsFromAdmin={handleSyncStudentsFromAdmin}
@@ -2375,7 +2861,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'dashboard' && (isAdmin || isHomeroomTeacher) && (
+          {currentTab === 'dashboard' && (isAdmin || effectiveIsHomeroomTeacher) && (
             <AdminDashboard
               logs={logs}
               classrooms={classrooms}
@@ -2385,8 +2871,8 @@ export default function App() {
               config={config}
               accessToken={accessToken}
               isAdmin={isAdmin}
-              isHomeroomTeacher={isHomeroomTeacher}
-              homeroomClassroomId={homeroomClassroomId}
+              isHomeroomTeacher={effectiveIsHomeroomTeacher}
+              homeroomClassroomId={effectiveHomeroomClassroomId}
               currentTeacherName={teacherName}
               onUpdateLog={handleUpdateLog}
               onDeleteLog={handleDeleteLog}
@@ -2419,12 +2905,112 @@ export default function App() {
               logs={logs}
               setLogs={setLogs}
               accessToken={accessToken}
+              authToken={authToken}
               onGoogleSignIn={handleGoogleSignIn}
             />
           )}
         </Suspense>
         </ChunkErrorBoundary>
       </main>
+
+      {/* Self-Service Change Password Modal */}
+      {changePwModalOpen && authUser && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 border border-slate-200">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-blue-600" />
+                  <span>เปลี่ยนรหัสผ่านของคุณครู</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  @{authUser.username} • {authUser.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePwModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {cpError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl font-medium">
+                {cpError}
+              </div>
+            )}
+            {cpSuccess && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs rounded-xl font-semibold">
+                {cpSuccess}
+              </div>
+            )}
+
+            <form onSubmit={handleChangeOwnPasswordSubmit} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">รหัสผ่านเดิม:</label>
+                <input
+                  type={cpShowPw ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={cpCurrentPw}
+                  onChange={(e) => setCpCurrentPw(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร):</label>
+                <div className="relative">
+                  <input
+                    type={cpShowPw ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={cpNewPw}
+                    onChange={(e) => setCpNewPw(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-10 py-2 font-mono"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCpShowPw((p) => !p)}
+                    className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                  >
+                    {cpShowPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">ยืนยันรหัสผ่านใหม่อีกครั้ง:</label>
+                <input
+                  type={cpShowPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={cpConfirmPw}
+                  onChange={(e) => setCpConfirmPw(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono"
+                  required
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setChangePwModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  ปิด
+                </button>
+                <button
+                  type="submit"
+                  disabled={isChangingPw}
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {isChangingPw ? 'กำลังบันทึก...' : 'เปลี่ยนรหัสผ่าน'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Share / QR Code Modal */}
       {qrModalOpen && (

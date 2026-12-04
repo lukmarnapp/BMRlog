@@ -70,8 +70,10 @@ export function generateGasCodeGs(payload: GasExportPayload): string {
     schoolName: payload.config.schoolName || 'โรงเรียนบ้านบางมะรวด',
     subDistrict: payload.config.subDistrict || 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษาปัตตานี เขต 1',
     developerName: payload.config.developerName || 'นายลุกมาน ดอเลาะ',
-    spreadsheetId: payload.config.spreadsheetId || '',
-    spreadsheetUrl: payload.config.spreadsheetUrl || '',
+    spreadsheetId: payload.config.spreadsheetId || '1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM',
+    spreadsheetUrl:
+      payload.config.spreadsheetUrl ||
+      'https://docs.google.com/spreadsheets/d/1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM/edit',
     sheetName: payload.config.sheetName || 'บันทึกการสอน',
     adminPin: payload.config.adminPin || '1234',
     currentSemester: payload.config.currentSemester || 'ภาคเรียนที่ 2',
@@ -81,6 +83,7 @@ export function generateGasCodeGs(payload: GasExportPayload): string {
     approverPosition: payload.config.approverPosition || 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
     gasWebAppUrl: payload.config.gasWebAppUrl || '',
     disableFirestore: Boolean(payload.config.disableFirestore),
+    requireCredentialLogin: payload.config.requireCredentialLogin !== false,
   };
 
   return `/**
@@ -194,6 +197,9 @@ function doGet(e) {
       if (action === 'getLogs') {
         return jsonOut_(getTeachingLogsOnly());
       }
+      if (action === 'authStatus') {
+        return jsonOut_(getAuthStatusFromGas_());
+      }
       return jsonOut_({ success: false, error: 'Unknown GET action: ' + action });
     } catch (err) {
       return jsonOut_({ success: false, error: err && err.message ? err.message : String(err) });
@@ -274,6 +280,21 @@ function doPost(e) {
     }
     if (action === 'connectSpreadsheet') {
       return jsonOut_(connectCustomSpreadsheet(body.idOrUrl));
+    }
+    if (action === 'authStatus') {
+      return jsonOut_(getAuthStatusFromGas_());
+    }
+    if (action === 'claimAdminCredentials') {
+      return jsonOut_(claimAdminCredentialsInGas_(body));
+    }
+    if (action === 'loginWithCredentials') {
+      return jsonOut_(loginWithCredentialsInGas_(body));
+    }
+    if (action === 'changeOwnPassword') {
+      return jsonOut_(changeOwnPasswordInGas_(body));
+    }
+    if (action === 'saveTeacherCredentialsBatch') {
+      return jsonOut_(saveTeacherCredentialsBatchInGas_(body));
     }
 
     return jsonOut_({ success: false, error: 'Unknown POST action: ' + action });
@@ -385,11 +406,11 @@ function ensureSheetsInitialized_(ss) {
     }
   }
 
-  // 5. Teachers sheet (includes col 7 for teacher signature DataUrl)
+  // 5. Teachers sheet (includes col 7 signature & cols 8-11 credentials)
   var teachersSheet = ss.getSheetByName(TEACHERS_SHEET_NAME);
   if (!teachersSheet) {
     teachersSheet = ss.insertSheet(TEACHERS_SHEET_NAME);
-    teachersSheet.appendRow(['ID', 'ชื่อ-นามสกุล', 'อีเมล', 'รหัสห้องประจำชั้น', 'ชื่อห้องประจำชั้น', 'ตำแหน่ง', 'ลายเซ็น (Signature)']);
+    teachersSheet.appendRow(TEACHERS_SHEET_HEADERS);
     teachersSheet.setFrozenRows(1);
     if (DEFAULT_TEACHERS.length > 0) {
       var tRows = DEFAULT_TEACHERS.map(function(t) {
@@ -400,11 +421,17 @@ function ensureSheetsInitialized_(ss) {
           t.homeroomClassroomId || '',
           t.homeroomClassName || '',
           t.roleTitle || '',
-          t.signatureUrl || ''
+          t.signatureUrl || '',
+          deriveTeacherUsername_(t),
+          resolveTeacherRole_(t),
+          '',
+          ''
         ];
       });
-      teachersSheet.getRange(2, 1, tRows.length, 7).setValues(tRows);
+      teachersSheet.getRange(2, 1, tRows.length, TEACHERS_SHEET_HEADERS.length).setValues(tRows);
     }
+  } else {
+    ensureTeachersHeader_(teachersSheet);
   }
 
   // 6. Config sheet
@@ -421,6 +448,57 @@ function ensureSheetsInitialized_(ss) {
   }
 }
 
+var TEACHERS_SHEET_HEADERS = [
+  'ID',
+  'ชื่อ-นามสกุล',
+  'อีเมล',
+  'รหัสห้องประจำชั้น',
+  'ชื่อห้องประจำชั้น',
+  'ตำแหน่ง',
+  'ลายเซ็น (Signature)',
+  'ชื่อผู้ใช้ (Username)',
+  'สิทธิ์การใช้งาน (Role)',
+  'รหัสผ่านเข้ารหัส (PasswordHash)',
+  'อัปเดตรหัสผ่าน (PasswordUpdatedAt)'
+];
+
+function ensureTeachersHeader_(sheet) {
+  if (!sheet) return;
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(TEACHERS_SHEET_HEADERS);
+    sheet.setFrozenRows(1);
+    return;
+  }
+  if (sheet.getLastColumn() < TEACHERS_SHEET_HEADERS.length) {
+    sheet.getRange(1, 1, 1, TEACHERS_SHEET_HEADERS.length).setValues([TEACHERS_SHEET_HEADERS]);
+  }
+}
+
+function deriveTeacherUsername_(t) {
+  if (t && t.username) {
+    var cleanU = String(t.username).toLowerCase().trim().replace(/[^a-z0-9._-]/g, '');
+    if (cleanU) return cleanU;
+  }
+  var email = t && t.email ? String(t.email).toLowerCase().trim() : '';
+  if (t && t.id === 't-admin') return 'admin';
+  if (email === ADMIN_EMAIL) return 'admin';
+  if (email && email.indexOf('@') !== -1) {
+    var prefix = email.split('@')[0].replace(/[^a-z0-9._-]/g, '');
+    if (prefix) return prefix;
+  }
+  return String((t && t.id) || '').toLowerCase().replace(/[^a-z0-9._-]/g, '');
+}
+
+function resolveTeacherRole_(t) {
+  var email = t && t.email ? String(t.email).toLowerCase().trim() : '';
+  if ((t && t.id === 't-admin') || email === ADMIN_EMAIL) return 'admin';
+  var r = t && t.role ? String(t.role).toLowerCase().trim() : '';
+  if (r === 'admin') return 'admin';
+  if (r === 'homeroom' && t && t.homeroomClassroomId) return 'homeroom';
+  if (t && t.homeroomClassroomId) return 'homeroom';
+  return 'teacher';
+}
+
 function getConfigMap_(ssOpt) {
   var cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
   try {
@@ -434,7 +512,7 @@ function getConfigMap_(ssOpt) {
         var key = String(row[0] || '').trim();
         var rawVal = row[1];
         if (!key) return;
-        if (key === 'disableFirestore') {
+        if (key === 'disableFirestore' || key === 'requireGoogleLogin' || key === 'requireCredentialLogin') {
           cfg[key] = rawVal === true || String(rawVal).toLowerCase() === 'true';
           return;
         }
@@ -457,26 +535,84 @@ function getConfigMap_(ssOpt) {
   return cfg;
 }
 
-function readTeachers_(ss) {
+function readTeachersWithHashes_(ss) {
   var sheet = ss.getSheetByName(TEACHERS_SHEET_NAME);
-  if (!sheet || sheet.getLastRow() <= 1) return DEFAULT_TEACHERS;
-  var numCols = Math.max(6, Math.min(7, sheet.getLastColumn()));
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return DEFAULT_TEACHERS.map(function(t) {
+      return {
+        id: t.id || '',
+        name: t.name || '',
+        email: t.email || undefined,
+        homeroomClassroomId: t.homeroomClassroomId || undefined,
+        homeroomClassName: t.homeroomClassName || undefined,
+        roleTitle: t.roleTitle || undefined,
+        signatureUrl: t.signatureUrl || undefined,
+        username: deriveTeacherUsername_(t),
+        role: resolveTeacherRole_(t),
+        passwordHash: '',
+        passwordUpdatedAt: undefined
+      };
+    });
+  }
+  ensureTeachersHeader_(sheet);
+  var numCols = Math.max(TEACHERS_SHEET_HEADERS.length, sheet.getLastColumn());
   var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, numCols).getValues();
   var list = [];
   rows.forEach(function(r) {
     var name = String(r[1] || '').trim();
     if (!name) return;
-    list.push({
+    var base = {
       id: String(r[0] || ''),
       name: name,
       email: String(r[2] || '').trim() || undefined,
       homeroomClassroomId: String(r[3] || '').trim() || undefined,
       homeroomClassName: String(r[4] || '').trim() || undefined,
       roleTitle: String(r[5] || '').trim() || undefined,
-      signatureUrl: numCols >= 7 ? (String(r[6] || '').trim() || undefined) : undefined
-    });
+      signatureUrl: String(r[6] || '').trim() || undefined,
+      username: String(r[7] || '').trim() || undefined,
+      role: String(r[8] || '').trim() || undefined,
+      passwordHash: String(r[9] || '').trim() || '',
+      passwordUpdatedAt: String(r[10] || '').trim() || undefined
+    };
+    base.username = deriveTeacherUsername_(base);
+    base.role = resolveTeacherRole_(base);
+    list.push(base);
   });
-  return list.length > 0 ? list : DEFAULT_TEACHERS;
+  return list.length > 0 ? list : DEFAULT_TEACHERS.map(function(t) {
+    return {
+      id: t.id || '',
+      name: t.name || '',
+      email: t.email || undefined,
+      homeroomClassroomId: t.homeroomClassroomId || undefined,
+      homeroomClassName: t.homeroomClassName || undefined,
+      roleTitle: t.roleTitle || undefined,
+      signatureUrl: t.signatureUrl || undefined,
+      username: deriveTeacherUsername_(t),
+      role: resolveTeacherRole_(t),
+      passwordHash: '',
+      passwordUpdatedAt: undefined
+    };
+  });
+}
+
+function sanitizeTeacherRowObj_(t) {
+  return {
+    id: t.id,
+    name: t.name,
+    email: t.email,
+    homeroomClassroomId: t.homeroomClassroomId,
+    homeroomClassName: t.homeroomClassName,
+    roleTitle: t.roleTitle,
+    signatureUrl: t.signatureUrl,
+    username: deriveTeacherUsername_(t),
+    role: resolveTeacherRole_(t),
+    hasPassword: Boolean(t.passwordHash),
+    passwordUpdatedAt: t.passwordUpdatedAt
+  };
+}
+
+function readTeachers_(ss) {
+  return readTeachersWithHashes_(ss).map(sanitizeTeacherRowObj_);
 }
 
 function readStudents_(ss) {
@@ -963,24 +1099,52 @@ function saveTeachersRoster(teachers) {
   }
 }
 
-function saveTeachersInternal_(ss, teachers) {
+function saveTeachersInternal_(ss, teachers, preserveHashes) {
   var sheet = ss.getSheetByName(TEACHERS_SHEET_NAME);
+  ensureTeachersHeader_(sheet);
+  var existingList = preserveHashes === false ? [] : readTeachersWithHashes_(ss);
+  var existingById = {};
+  var existingByUser = {};
+  existingList.forEach(function(et) {
+    if (et.id) existingById[et.id] = et;
+    if (et.username) existingByUser[String(et.username).toLowerCase()] = et;
+  });
+
   if (sheet.getLastRow() > 1) {
-    sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(7, sheet.getLastColumn())).clearContent();
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(TEACHERS_SHEET_HEADERS.length, sheet.getLastColumn())).clearContent();
   }
   if (teachers.length > 0) {
     var rows = teachers.map(function(t) {
+      var uKey = deriveTeacherUsername_(t);
+      var prev = existingById[t.id] || (uKey ? existingByUser[uKey] : null);
+      var merged = {
+        id: t.id || (prev && prev.id) || '',
+        name: t.name || (prev && prev.name) || '',
+        email: t.email !== undefined ? t.email : ((prev && prev.email) || ''),
+        homeroomClassroomId: t.homeroomClassroomId !== undefined ? t.homeroomClassroomId : ((prev && prev.homeroomClassroomId) || ''),
+        homeroomClassName: t.homeroomClassName !== undefined ? t.homeroomClassName : ((prev && prev.homeroomClassName) || ''),
+        roleTitle: t.roleTitle !== undefined ? t.roleTitle : ((prev && prev.roleTitle) || ''),
+        signatureUrl: t.signatureUrl !== undefined ? t.signatureUrl : ((prev && prev.signatureUrl) || ''),
+        username: t.username || (prev && prev.username) || uKey,
+        role: t.role || (prev && prev.role) || resolveTeacherRole_(t),
+        passwordHash: (t.passwordHash !== undefined && t.passwordHash !== '') ? t.passwordHash : ((prev && prev.passwordHash) || ''),
+        passwordUpdatedAt: t.passwordUpdatedAt || (prev && prev.passwordUpdatedAt) || ''
+      };
       return [
-        t.id || '',
-        t.name || '',
-        t.email || '',
-        t.homeroomClassroomId || '',
-        t.homeroomClassName || '',
-        t.roleTitle || '',
-        String(t.signatureUrl || '').slice(0, 45000)
+        merged.id,
+        merged.name,
+        merged.email || '',
+        merged.homeroomClassroomId || '',
+        merged.homeroomClassName || '',
+        merged.roleTitle || '',
+        String(merged.signatureUrl || '').slice(0, 45000),
+        deriveTeacherUsername_(merged),
+        resolveTeacherRole_(merged),
+        merged.passwordHash || '',
+        merged.passwordUpdatedAt || ''
       ];
     });
-    sheet.getRange(2, 1, rows.length, 7).setValues(rows);
+    sheet.getRange(2, 1, rows.length, TEACHERS_SHEET_HEADERS.length).setValues(rows);
   }
 }
 
@@ -1152,6 +1316,324 @@ function connectCustomSpreadsheet(idOrUrl) {
   ensureSheetsInitialized_(ss);
   return getInitialAppData();
 }
+
+// =========================================================================
+// ES5 Credential Hashing (gs2$) & Role-Based Login API
+// =========================================================================
+
+function bytesToHex_(bytes) {
+  var out = [];
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i] & 0xff;
+    out.push((b < 16 ? '0' : '') + b.toString(16));
+  }
+  return out.join('');
+}
+
+function sha256Hex_(str) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(str), Utilities.Charset.UTF_8);
+  return bytesToHex_(digest);
+}
+
+function randomHex_(len) {
+  var chars = '0123456789abcdef';
+  var out = '';
+  for (var i = 0; i < len; i++) {
+    out += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return out;
+}
+
+function computeGs2Hash_(salt, password) {
+  var material = String(salt) + ':' + String(password);
+  for (var i = 0; i < 1000; i++) {
+    material = sha256Hex_(material);
+  }
+  return 'gs2$' + salt + '$' + material;
+}
+
+function hashPasswordGs2_(password) {
+  return computeGs2Hash_(randomHex_(24), password);
+}
+
+function timingSafeEqualStr_(a, b) {
+  var strA = String(a || '');
+  var strB = String(b || '');
+  var maxLen = Math.max(strA.length, strB.length);
+  var diff = strA.length ^ strB.length;
+  for (var i = 0; i < maxLen; i++) {
+    var cA = i < strA.length ? strA.charCodeAt(i) : 0;
+    var cB = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= (cA ^ cB);
+  }
+  return diff === 0;
+}
+
+function verifyPasswordGs2_(password, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  var parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'gs2') return false;
+  var candidate = computeGs2Hash_(parts[1], password);
+  return timingSafeEqualStr_(candidate, storedHash);
+}
+
+function buildPublicAuthUser_(t) {
+  return {
+    id: t.id,
+    username: deriveTeacherUsername_(t),
+    name: t.name,
+    email: t.email || undefined,
+    role: resolveTeacherRole_(t),
+    homeroomClassroomId: t.homeroomClassroomId || undefined,
+    homeroomClassName: t.homeroomClassName || undefined,
+    roleTitle: t.roleTitle || undefined
+  };
+}
+
+function getAuthStatusFromGas_() {
+  var ss = getOrCreateSpreadsheet_();
+  var list = readTeachersWithHashes_(ss);
+  var hasAdmin = false;
+  var countWithPw = 0;
+  list.forEach(function(t) {
+    if (t.passwordHash) {
+      countWithPw++;
+      if (resolveTeacherRole_(t) === 'admin') {
+        hasAdmin = true;
+      }
+    }
+  });
+  return {
+    success: true,
+    hasAdminAccount: hasAdmin,
+    hasEnvAdminBootPassword: false,
+    teacherAccountsCount: countWithPw,
+    totalTeachers: list.length,
+    mode: 'gas',
+    spreadsheetId: ss.getId(),
+    spreadsheetUrl: ss.getUrl()
+  };
+}
+
+function claimAdminCredentialsInGas_(body) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = getOrCreateSpreadsheet_();
+    var list = readTeachersWithHashes_(ss);
+    var alreadyClaimed = list.some(function(t) {
+      return resolveTeacherRole_(t) === 'admin' && Boolean(t.passwordHash);
+    });
+    if (alreadyClaimed) {
+      return { success: false, error: 'บัญชีแอดมินถูกตั้งค่าแล้ว กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน' };
+    }
+
+    var rawUsername = String((body && body.username) || 'admin').toLowerCase().trim().replace(/[^a-z0-9._-]/g, '');
+    if (rawUsername.length < 3) {
+      return { success: false, error: 'ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร' };
+    }
+
+    var nowIso = (body && body.passwordUpdatedAt) || new Date().toISOString();
+    var nextHash = String((body && body.passwordHash) || '').trim();
+    if (!nextHash && body && body.password) {
+      if (String(body.password).length < 6) {
+        return { success: false, error: 'รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร' };
+      }
+      nextHash = hashPasswordGs2_(String(body.password));
+    }
+    if (!nextHash) {
+      return { success: false, error: 'กรุณาระบุรหัสผ่านแอดมิน' };
+    }
+
+    var adminIdx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (resolveTeacherRole_(list[i]) === 'admin') {
+        adminIdx = i;
+        break;
+      }
+    }
+    var adminTeacher;
+    if (adminIdx >= 0) {
+      adminTeacher = list[adminIdx];
+      adminTeacher.username = rawUsername;
+      adminTeacher.role = 'admin';
+      adminTeacher.passwordHash = nextHash;
+      adminTeacher.passwordUpdatedAt = nowIso;
+      list[adminIdx] = adminTeacher;
+    } else {
+      adminTeacher = {
+        id: 't-admin',
+        name: 'นายลุกมาน ดอเลาะ',
+        email: ADMIN_EMAIL,
+        roleTitle: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
+        username: rawUsername,
+        role: 'admin',
+        passwordHash: nextHash,
+        passwordUpdatedAt: nowIso
+      };
+      list.unshift(adminTeacher);
+    }
+
+    saveTeachersInternal_(ss, list, false);
+    return {
+      success: true,
+      user: buildPublicAuthUser_(adminTeacher),
+      teachers: list.map(sanitizeTeacherRowObj_),
+      spreadsheetUrl: ss.getUrl()
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function loginWithCredentialsInGas_(body) {
+  var rawUser = String((body && body.username) || '').toLowerCase().trim();
+  var password = String((body && body.password) || '');
+  if (!rawUser || !password) {
+    return { success: false, error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' };
+  }
+
+  var ss = getOrCreateSpreadsheet_();
+  var list = readTeachersWithHashes_(ss);
+  var target = null;
+  for (var i = 0; i < list.length; i++) {
+    var t = list[i];
+    var u = deriveTeacherUsername_(t);
+    var emailPrefix = t.email && t.email.indexOf('@') !== -1 ? String(t.email).split('@')[0].toLowerCase().trim() : '';
+    var emailFull = t.email ? String(t.email).toLowerCase().trim() : '';
+    if (u === rawUser || (emailPrefix && emailPrefix === rawUser) || (emailFull && emailFull === rawUser)) {
+      target = t;
+      break;
+    }
+  }
+  if (!target) {
+    return { success: false, error: 'ไม่พบชื่อผู้ใช้นี้ในระบบ' };
+  }
+  if (!target.passwordHash) {
+    return { success: false, error: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาติดต่อแอดมิน' };
+  }
+  if (!verifyPasswordGs2_(password, target.passwordHash)) {
+    return { success: false, error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
+  }
+
+  return {
+    success: true,
+    user: buildPublicAuthUser_(target),
+    teachers: list.map(sanitizeTeacherRowObj_),
+    spreadsheetUrl: ss.getUrl()
+  };
+}
+
+function changeOwnPasswordInGas_(body) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var rawUser = String((body && body.username) || '').toLowerCase().trim();
+    var currentPassword = String((body && body.currentPassword) || '');
+    var nextHash = String((body && body.newPasswordHash) || '').trim();
+    if (!nextHash && body && body.newPassword) {
+      if (String(body.newPassword).length < 6) {
+        return { success: false, error: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร' };
+      }
+      nextHash = hashPasswordGs2_(String(body.newPassword));
+    }
+    if (!rawUser || !nextHash) {
+      return { success: false, error: 'ข้อมูลสำหรับเปลี่ยนรหัสผ่านไม่ครบถ้วน' };
+    }
+
+    var ss = getOrCreateSpreadsheet_();
+    var list = readTeachersWithHashes_(ss);
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (deriveTeacherUsername_(list[i]) === rawUser) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      return { success: false, error: 'ไม่พบบัญชีครูในระบบ' };
+    }
+    if (list[idx].passwordHash && !verifyPasswordGs2_(currentPassword, list[idx].passwordHash)) {
+      return { success: false, error: 'รหัสผ่านเดิมไม่ถูกต้อง' };
+    }
+
+    list[idx].passwordHash = nextHash;
+    list[idx].passwordUpdatedAt = (body && body.passwordUpdatedAt) || new Date().toISOString();
+    saveTeachersInternal_(ss, list, false);
+    return { success: true, message: 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function saveTeacherCredentialsBatchInGas_(body) {
+  var entries = body && Array.isArray(body.entries) ? body.entries : [];
+  if (entries.length === 0) {
+    return { success: true };
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = getOrCreateSpreadsheet_();
+    var list = readTeachersWithHashes_(ss);
+    var nowIso = new Date().toISOString();
+
+    entries.forEach(function(entry) {
+      if (!entry) return;
+      var idx = -1;
+      for (var i = 0; i < list.length; i++) {
+        if ((entry.id && list[i].id === entry.id) || (entry.name && list[i].name === entry.name)) {
+          idx = i;
+          break;
+        }
+      }
+      var nextHash = String(entry.passwordHash || '').trim();
+      if (!nextHash && entry.password) {
+        nextHash = hashPasswordGs2_(String(entry.password));
+      }
+      if (idx >= 0) {
+        if (entry.username) list[idx].username = String(entry.username).toLowerCase().trim();
+        if (entry.role) list[idx].role = String(entry.role).toLowerCase().trim();
+        if (entry.homeroomClassroomId !== undefined) {
+          list[idx].homeroomClassroomId = entry.homeroomClassroomId || undefined;
+        }
+        if (entry.homeroomClassName !== undefined) {
+          list[idx].homeroomClassName = entry.homeroomClassName || undefined;
+        }
+        if (entry.roleTitle !== undefined) {
+          list[idx].roleTitle = entry.roleTitle || undefined;
+        }
+        if (nextHash) {
+          list[idx].passwordHash = nextHash;
+          list[idx].passwordUpdatedAt = entry.passwordUpdatedAt || nowIso;
+        }
+      } else if (entry.id && entry.name) {
+        list.push({
+          id: entry.id,
+          name: entry.name,
+          email: entry.email || undefined,
+          homeroomClassroomId: entry.homeroomClassroomId || undefined,
+          homeroomClassName: entry.homeroomClassName || undefined,
+          roleTitle: entry.roleTitle || undefined,
+          signatureUrl: undefined,
+          username: entry.username || deriveTeacherUsername_(entry),
+          role: entry.role || resolveTeacherRole_(entry),
+          passwordHash: nextHash || '',
+          passwordUpdatedAt: nextHash ? (entry.passwordUpdatedAt || nowIso) : undefined
+        });
+      }
+    });
+
+    saveTeachersInternal_(ss, list, false);
+    return {
+      success: true,
+      teachers: list.map(sanitizeTeacherRowObj_),
+      spreadsheetUrl: ss.getUrl()
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
 `;
 }
 
@@ -1169,8 +1651,10 @@ export function generateGasIndexHtml(payload: GasExportPayload): string {
     schoolName: payload.config.schoolName || 'โรงเรียนบ้านบางมะรวด',
     subDistrict: payload.config.subDistrict || 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษาปัตตานี เขต 1',
     developerName: payload.config.developerName || 'นายลุกมาน ดอเลาะ',
-    spreadsheetId: payload.config.spreadsheetId || '',
-    spreadsheetUrl: payload.config.spreadsheetUrl || '',
+    spreadsheetId: payload.config.spreadsheetId || '1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM',
+    spreadsheetUrl:
+      payload.config.spreadsheetUrl ||
+      'https://docs.google.com/spreadsheets/d/1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM/edit',
     sheetName: payload.config.sheetName || 'บันทึกการสอน',
     adminPin: payload.config.adminPin || '1234',
     currentSemester: payload.config.currentSemester || 'ภาคเรียนที่ 2',

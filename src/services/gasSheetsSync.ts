@@ -1,13 +1,16 @@
 import {
   AppConfig,
+  AuthSessionUser,
+  AuthStatusInfo,
   Classroom,
   DeletedLogTombstone,
   Period,
   Student,
   Teacher,
+  TeacherRole,
   TeachingLog,
 } from '../types';
-import { deduplicateStudents, deduplicateTeachers } from '../data/initialData';
+import { deduplicateStudents, deduplicateTeachers, deriveDefaultTeacherUsername, resolveTeacherRole } from '../data/initialData';
 
 export interface GasAllDataResponse {
   success: boolean;
@@ -113,8 +116,8 @@ async function parseGasJsonResponse<T>(res: Response): Promise<T> {
   } catch {
     throw new Error('ไม่สามารถอ่านข้อมูล JSON จาก Google Apps Script ได้');
   }
-  if (parsed && parsed.success === false && parsed.error) {
-    throw new Error(String(parsed.error));
+  if (parsed && parsed.success === false && (parsed.error || parsed.message)) {
+    throw new Error(String(parsed.error || parsed.message));
   }
   return parsed as T;
 }
@@ -311,6 +314,9 @@ export async function saveTeachersToGas(
     homeroomClassName: t.homeroomClassName || '',
     roleTitle: t.roleTitle || '',
     signatureUrl: fitDataUrlForGas(t.signatureUrl, MAX_GAS_SIG_CHARS),
+    username: deriveDefaultTeacherUsername(t),
+    role: resolveTeacherRole(t),
+    passwordUpdatedAt: t.passwordUpdatedAt || '',
   }));
   return requestGas(gasUrl, 'POST', 'saveTeachers', { teachers: clean }, 30000);
 }
@@ -357,6 +363,9 @@ export async function syncAllToGas(
     homeroomClassName: t.homeroomClassName || '',
     roleTitle: t.roleTitle || '',
     signatureUrl: fitDataUrlForGas(t.signatureUrl, MAX_GAS_SIG_CHARS),
+    username: deriveDefaultTeacherUsername(t),
+    role: resolveTeacherRole(t),
+    passwordUpdatedAt: t.passwordUpdatedAt || '',
   }));
   const cleanLogs = payload.logs.filter((l) => !l.isDeleted).map(prepareLogForGas);
 
@@ -379,5 +388,113 @@ export async function syncAllToGas(
       logsClearedAt: payload.logsClearedAt || payload.config.logsClearedAt || '',
     },
     45000
+  );
+}
+
+export async function hashPasswordGs2Client(password: string): Promise<string> {
+  const randomBytes = new Uint8Array(12);
+  crypto.getRandomValues(randomBytes);
+  const salt = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const encoder = new TextEncoder();
+  let material = `${salt}:${password}`;
+  for (let i = 0; i < 1000; i++) {
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(material));
+    material = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return `gs2$${salt}$${material}`;
+}
+
+export async function fetchAuthStatusFromGas(gasUrl: string): Promise<AuthStatusInfo> {
+  return requestGas<AuthStatusInfo>(gasUrl, 'GET', 'authStatus', undefined, 15000);
+}
+
+export async function claimAdminInGas(
+  gasUrl: string,
+  payload: { username: string; password: string }
+): Promise<{
+  success: boolean;
+  user?: AuthSessionUser;
+  teachers?: Teacher[];
+  spreadsheetUrl?: string;
+  error?: string;
+}> {
+  const passwordHash = await hashPasswordGs2Client(payload.password);
+  return requestGas(
+    gasUrl,
+    'POST',
+    'claimAdminCredentials',
+    {
+      username: payload.username,
+      passwordHash,
+      passwordUpdatedAt: new Date().toISOString(),
+    },
+    25000
+  );
+}
+
+export async function loginWithCredentialsInGas(
+  gasUrl: string,
+  payload: { username: string; password: string }
+): Promise<{
+  success: boolean;
+  user?: AuthSessionUser;
+  teachers?: Teacher[];
+  error?: string;
+}> {
+  return requestGas(gasUrl, 'POST', 'loginWithCredentials', payload, 20000);
+}
+
+export async function changeOwnPasswordInGas(
+  gasUrl: string,
+  payload: { username: string; currentPassword: string; newPassword: string }
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const newPasswordHash = await hashPasswordGs2Client(payload.newPassword);
+  return requestGas(
+    gasUrl,
+    'POST',
+    'changeOwnPassword',
+    {
+      username: payload.username,
+      currentPassword: payload.currentPassword,
+      newPasswordHash,
+      passwordUpdatedAt: new Date().toISOString(),
+    },
+    25000
+  );
+}
+
+export interface GasTeacherCredentialEntry {
+  id: string;
+  name?: string;
+  email?: string;
+  username: string;
+  role: TeacherRole;
+  homeroomClassroomId?: string;
+  homeroomClassName?: string;
+  roleTitle?: string;
+  passwordHash?: string;
+  passwordUpdatedAt?: string;
+}
+
+export async function saveTeacherCredentialsBatchToGas(
+  gasUrl: string,
+  entries: GasTeacherCredentialEntry[]
+): Promise<{
+  success: boolean;
+  teachers?: Teacher[];
+  spreadsheetUrl?: string;
+  error?: string;
+}> {
+  return requestGas(
+    gasUrl,
+    'POST',
+    'saveTeacherCredentialsBatch',
+    { entries },
+    30000
   );
 }

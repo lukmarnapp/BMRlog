@@ -22,8 +22,9 @@ import {
   ListOrdered,
   ChevronDown,
   ChevronUp,
+  Lock,
 } from 'lucide-react';
-import { Period, Classroom, Student, Teacher, TeachingLog, AppConfig } from '../types';
+import { Period, Classroom, Student, Teacher, TeachingLog, AppConfig, TeacherRole } from '../types';
 import { SignaturePad } from './SignaturePad';
 import { CameraCapture } from './CameraCapture';
 import { appendTeachingLogToSheet, createNewSpreadsheet } from '../services/googleSheets';
@@ -57,6 +58,9 @@ interface TeacherLogFormProps {
   onGoogleSignIn: () => Promise<void>;
   isSigningIn: boolean;
   onSyncStudentsFromAdmin?: () => Promise<{ success: boolean; count: number; message: string }>;
+  authToken?: string | null;
+  isTeacherIdentityLocked?: boolean;
+  loggedInRole?: TeacherRole;
 }
 
 export const TeacherLogForm: React.FC<TeacherLogFormProps> = ({
@@ -75,6 +79,9 @@ export const TeacherLogForm: React.FC<TeacherLogFormProps> = ({
   onGoogleSignIn,
   isSigningIn,
   onSyncStudentsFromAdmin,
+  authToken,
+  isTeacherIdentityLocked = false,
+  loggedInRole,
 }) => {
   // Deduplicated teachers roster: prevents duplicates between homeroom and other teachers
   const dedupedTeachers = React.useMemo(() => deduplicateTeachers(teachers), [teachers]);
@@ -176,7 +183,9 @@ export const TeacherLogForm: React.FC<TeacherLogFormProps> = ({
           setTimeout(() => setStudentSyncSuccessMsg(null), 5000);
         }
       } else {
-        const res = await fetch('/api/admin-students');
+        const res = await fetch('/api/admin-students', {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        });
         const data = await res.json();
         if (Array.isArray(data.students)) {
           setStudentSyncSuccessMsg(`ลิงก์ข้อมูลนักเรียนสำเร็จ ${data.students.length} คน จากแอดมิน (lukmarn.doloh@bangmaruad.ac.th)`);
@@ -499,80 +508,113 @@ export const TeacherLogForm: React.FC<TeacherLogFormProps> = ({
 
       {/* Main Form */}
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* Card 0: เลือกชื่อครูผู้สอนจากฐานข้อมูลหน้าแรก (ไม่ต้อง Login) */}
+        {/* Card 0: ชื่อครูผู้สอน (ล็อกตามบัญชีที่เข้าสู่ระบบสำหรับครู/ครูประจำชั้น; แอดมินเลือกแทนได้) */}
         <div className="bg-white rounded-2xl p-4 border-2 border-blue-200/90 shadow-sm space-y-2.5">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100 gap-2">
             <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
-              <User className="w-4 h-4 text-blue-600" />
-              <span>เลือกชื่อครูผู้สอน <span className="text-rose-500">*</span></span>
+              {isTeacherIdentityLocked ? (
+                <Lock className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <User className="w-4 h-4 text-blue-600" />
+              )}
+              <span>
+                {isTeacherIdentityLocked ? 'ผู้บันทึกการสอน (ยืนยันตัวตนแล้ว)' : 'เลือกชื่อครูผู้สอน'}{' '}
+                <span className="text-rose-500">*</span>
+              </span>
             </div>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-semibold border border-blue-200">
-              ฐานข้อมูลครู {dedupedTeachers.length} ท่าน
+              {isTeacherIdentityLocked
+                ? loggedInRole === 'homeroom'
+                  ? 'สิทธิ์ครูประจำชั้น'
+                  : 'สิทธิ์ครูผู้สอน'
+                : `ฐานข้อมูลครู ${dedupedTeachers.length} ท่าน`}
             </span>
           </div>
 
-          <div className="space-y-2">
-            <select
-              value={showCustomTeacherInput ? '__CUSTOM__' : teacherName}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (val === '__CUSTOM__') {
-                  setIsCustomTeacherMode(true);
-                  onChangeTeacherName('');
-                } else {
-                  setIsCustomTeacherMode(false);
-                  onChangeTeacherName(val);
-                }
-              }}
-              className="w-full text-xs sm:text-sm font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 focus:outline-none transition cursor-pointer"
-              required={!showCustomTeacherInput}
-            >
-              <option value="">-- กรุณาเลือกชื่อครูผู้สอนจากรายชื่อ --</option>
-              {dedupedTeachers.some((t) => Boolean(t.homeroomClassroomId)) && (
-                <optgroup label="ครูประจำชั้น">
-                  {dedupedTeachers
-                    .filter((t) => Boolean(t.homeroomClassroomId))
-                    .map((t) => (
-                      <option key={t.id} value={t.name}>
-                        {t.name}{t.homeroomClassName ? ` (ประจำชั้น ${t.homeroomClassName})` : ''}
-                      </option>
-                    ))}
-                </optgroup>
-              )}
-              {dedupedTeachers.some((t) => !t.homeroomClassroomId) && (
-                <optgroup label="ครูผู้สอน / ผู้บริหาร">
-                  {dedupedTeachers
-                    .filter((t) => !t.homeroomClassroomId)
-                    .map((t) => (
-                      <option key={t.id} value={t.name}>
-                        {t.name}{t.roleTitle ? ` (${t.roleTitle})` : ''}
-                      </option>
-                    ))}
-                </optgroup>
-              )}
-              <option value="__CUSTOM__">อื่นๆ (พิมพ์ชื่อครูผู้สอนเอง)</option>
-            </select>
-
-            {showCustomTeacherInput && (
-              <input
-                type="text"
-                value={teacherName}
-                onChange={(e) => onChangeTeacherName(e.target.value)}
-                placeholder="พิมพ์ชื่อ-นามสกุลครูผู้สอน เช่น นายลุกมาน ดอเลาะ"
-                className="w-full text-xs font-semibold text-slate-800 bg-blue-50/50 border border-blue-200 rounded-xl px-3.5 py-2.5 focus:bg-white focus:border-blue-500 focus:outline-none transition"
-                required
-              />
-            )}
-
-            {selectedTeacherRecord?.homeroomClassName && (
-              <div className="flex items-center gap-1.5 text-[11px] text-blue-800 bg-blue-50/80 border border-blue-100 rounded-xl px-3 py-1.5 font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                <span>
-                  ครูประจำชั้นห้อง {selectedTeacherRecord.homeroomClassName} • สามารถดูรายงานห้องในแท็บ "แดชบอร์ด" ได้ทันที
-                </span>
+          {isTeacherIdentityLocked ? (
+            <div className="space-y-2">
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-slate-900 truncate">{teacherName}</div>
+                  <div className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1 mt-0.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>ยืนยันตัวตนแล้ว • อัปโหลดรูปกิจกรรมและบันทึกการสอนได้ตามปกติ</span>
+                  </div>
+                </div>
               </div>
-            )}
-          </div>
+              {selectedTeacherRecord?.homeroomClassName && (
+                <div className="flex items-center gap-1.5 text-[11px] text-blue-800 bg-blue-50/80 border border-blue-100 rounded-xl px-3 py-1.5 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+                  <span>
+                    ครูประจำชั้นห้อง {selectedTeacherRecord.homeroomClassName} • ดูสรุปห้องได้ในแท็บ &quot;แดชบอร์ด&quot;
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <select
+                value={showCustomTeacherInput ? '__CUSTOM__' : teacherName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__CUSTOM__') {
+                    setIsCustomTeacherMode(true);
+                    onChangeTeacherName('');
+                  } else {
+                    setIsCustomTeacherMode(false);
+                    onChangeTeacherName(val);
+                  }
+                }}
+                className="w-full text-xs sm:text-sm font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 focus:outline-none transition cursor-pointer"
+                required={!showCustomTeacherInput}
+              >
+                <option value="">-- กรุณาเลือกชื่อครูผู้สอนจากรายชื่อ --</option>
+                {dedupedTeachers.some((t) => Boolean(t.homeroomClassroomId)) && (
+                  <optgroup label="ครูประจำชั้น">
+                    {dedupedTeachers
+                      .filter((t) => Boolean(t.homeroomClassroomId))
+                      .map((t) => (
+                        <option key={t.id} value={t.name}>
+                          {t.name}{t.homeroomClassName ? ` (ประจำชั้น ${t.homeroomClassName})` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {dedupedTeachers.some((t) => !t.homeroomClassroomId) && (
+                  <optgroup label="ครูผู้สอน / ผู้บริหาร">
+                    {dedupedTeachers
+                      .filter((t) => !t.homeroomClassroomId)
+                      .map((t) => (
+                        <option key={t.id} value={t.name}>
+                          {t.name}{t.roleTitle ? ` (${t.roleTitle})` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                <option value="__CUSTOM__">อื่นๆ (พิมพ์ชื่อครูผู้สอนเอง)</option>
+              </select>
+
+              {showCustomTeacherInput && (
+                <input
+                  type="text"
+                  value={teacherName}
+                  onChange={(e) => onChangeTeacherName(e.target.value)}
+                  placeholder="พิมพ์ชื่อ-นามสกุลครูผู้สอน เช่น นายลุกมาน ดอเลาะ"
+                  className="w-full text-xs font-semibold text-slate-800 bg-blue-50/50 border border-blue-200 rounded-xl px-3.5 py-2.5 focus:bg-white focus:border-blue-500 focus:outline-none transition"
+                  required
+                />
+              )}
+
+              {selectedTeacherRecord?.homeroomClassName && (
+                <div className="flex items-center gap-1.5 text-[11px] text-blue-800 bg-blue-50/80 border border-blue-100 rounded-xl px-3 py-1.5 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+                  <span>
+                    ครูประจำชั้นห้อง {selectedTeacherRecord.homeroomClassName} • สามารถดูรายงานห้องในแท็บ "แดชบอร์ด" ได้ทันที
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Card 1: วันและเวลาที่สอน (Auto generated) */}

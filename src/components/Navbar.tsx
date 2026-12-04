@@ -6,21 +6,25 @@ import {
   ListOrdered,
   LogOut,
   User,
-  ShieldAlert,
-  X,
   Lock,
   QrCode,
   ShieldCheck,
+  KeyRound,
+  GraduationCap,
 } from 'lucide-react';
-import { AppConfig } from '../types';
+import { AppConfig, AuthSessionUser, TeacherRole } from '../types';
 import schoolLogo from '../assets/school_logo.jpg';
 
 interface NavbarProps {
   currentTab: 'form' | 'history' | 'dashboard' | 'settings';
   setCurrentTab: (tab: 'form' | 'history' | 'dashboard' | 'settings') => void;
   googleUser: any;
+  authUser?: AuthSessionUser | null;
+  userRole?: TeacherRole;
+  homeroomClassName?: string;
   onLogout: () => void;
   onGoogleSignIn: () => void;
+  onOpenChangePassword?: () => void;
   config: AppConfig;
   isAdminUnlocked: boolean;
   setIsAdminUnlocked: (unlocked: boolean) => void;
@@ -35,8 +39,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentTab,
   setCurrentTab,
   googleUser,
+  authUser,
+  userRole,
+  homeroomClassName,
   onLogout,
-  onGoogleSignIn,
+  onOpenChangePassword,
   config,
   isAdminUnlocked,
   setIsAdminUnlocked,
@@ -49,11 +56,20 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState(false);
 
-  // Check if current user is the administrator (via Google Admin email or unlocked Admin PIN)
   const userEmail = (googleUser?.email || '').toLowerCase().trim();
-  const isAdmin = userEmail === ADMIN_EMAIL || isAdminUnlocked;
+  const isCredentialModeActive = Boolean(authUser) || config.requireCredentialLogin !== false;
+
+  // Strictly enforce role from credential session when signed in; PIN unlock only allowed in legacy login-free mode
+  const isAdmin = authUser
+    ? authUser.role === 'admin'
+    : userRole === 'admin' || (!isCredentialModeActive && (userEmail === ADMIN_EMAIL || isAdminUnlocked));
+
+  const effectiveHomeroom = authUser
+    ? authUser.role === 'homeroom' || isHomeroomTeacher
+    : isHomeroomTeacher;
 
   const openAdminPinPrompt = (targetTab: 'dashboard' | 'settings' = 'settings') => {
+    if (isCredentialModeActive) return;
     setPendingTab(targetTab);
     setPinModalOpen(true);
     setEnteredPin('');
@@ -61,21 +77,21 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const handleTabClick = (tab: 'form' | 'history' | 'dashboard' | 'settings') => {
-    // Only admin can access 'settings'
     if (tab === 'settings') {
       if (!isAdmin) {
-        openAdminPinPrompt('settings');
+        if (!isCredentialModeActive) {
+          openAdminPinPrompt('settings');
+        }
         return;
       }
-      if (!isAdminUnlocked && config.adminPin) {
+      if (!isCredentialModeActive && !isAdminUnlocked && config.adminPin) {
         openAdminPinPrompt('settings');
         return;
       }
     }
 
-    // Dashboard accessible to both admin and homeroom teachers
     if (tab === 'dashboard') {
-      if (!isAdmin && !isHomeroomTeacher) return;
+      if (!isAdmin && !effectiveHomeroom) return;
     }
 
     setCurrentTab(tab);
@@ -83,7 +99,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const handleVerifyPin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (enteredPin === config.adminPin || enteredPin === '1234') {
+    if (isCredentialModeActive) {
+      setPinModalOpen(false);
+      return;
+    }
+    if (config.adminPin && enteredPin === config.adminPin) {
       setIsAdminUnlocked(true);
       setPinModalOpen(false);
       if (pendingTab) {
@@ -96,12 +116,14 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
+  const displayName = teacherName || authUser?.name || googleUser?.displayName || googleUser?.email || '';
+
   return (
     <>
       {/* Top Header */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 py-2.5">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-3 sm:px-4 py-2.5">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-full bg-white p-0.5 shadow-sm border border-amber-300 overflow-hidden flex-shrink-0">
               <img
                 src={schoolLogo}
@@ -109,26 +131,31 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="w-full h-full object-contain rounded-full"
               />
             </div>
-            <div>
-              <h1 className="text-xs sm:text-sm font-bold text-slate-900 leading-tight">
+            <div className="min-w-0">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 leading-tight truncate">
                 {config.schoolName}
               </h1>
-              <p className="text-[10px] text-slate-500 truncate max-w-[190px] sm:max-w-none">
+              <p className="text-[10px] text-slate-500 truncate max-w-[160px] sm:max-w-none">
                 {config.subDistrict}
               </p>
             </div>
           </div>
 
-          {/* Quick Actions (Role Badge, QR code & User Profile) */}
-          <div className="flex items-center gap-2">
+          {/* Quick Actions (Role Badge, QR code, Change Password, & Logout) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
             {/* Role indicator */}
             {isAdmin ? (
-              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full text-[10px] font-bold border border-purple-200">
+              <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 bg-purple-100 text-purple-800 rounded-full text-[10px] font-bold border border-purple-200">
                 <ShieldCheck className="w-3 h-3 text-purple-600" />
-                <span>ผู้ดูแลระบบ</span>
+                <span>แอดมิน</span>
+              </span>
+            ) : effectiveHomeroom ? (
+              <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 text-indigo-800 rounded-full text-[10px] font-bold border border-indigo-200">
+                <GraduationCap className="w-3 h-3 text-indigo-600" />
+                <span>ครูประจำชั้น{homeroomClassName ? ` ${homeroomClassName}` : ''}</span>
               </span>
             ) : (
-              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full text-[10px] font-semibold border border-blue-200">
+              <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-[10px] font-semibold border border-blue-200">
                 <span>ครูผู้สอน</span>
               </span>
             )}
@@ -141,11 +168,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               title="สแกน QR Code เพื่อเปิดใช้งานบนมือถือ"
             >
               <QrCode className="w-4 h-4" />
-              <span className="hidden sm:inline">QR Code</span>
+              <span className="hidden sm:inline">QR</span>
             </button>
 
-            {/* Admin Unlock / Lock button when using login-free mode */}
-            {!isAdmin ? (
+            {/* Legacy PIN Unlock / Lock ONLY when credential login is explicitly disabled */}
+            {!isCredentialModeActive && (!isAdmin ? (
               <button
                 type="button"
                 onClick={() => openAdminPinPrompt('settings')}
@@ -170,37 +197,56 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <Lock className="w-3 h-3" />
                 <span className="hidden sm:inline">ล็อกแอดมิน</span>
               </button>
-            ) : null}
+            ) : null)}
 
-            {/* User profile & Logout (when Google signed in) OR selected teacher badge (login-free mode) */}
-            {googleUser ? (
-              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-full pl-2 pr-1 py-1">
-                {googleUser.photoURL ? (
+            {/* Authenticated user pill with Change Password & Logout */}
+            {(authUser || googleUser) ? (
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-full pl-1.5 pr-1.5 py-1">
+                {googleUser?.photoURL ? (
                   <img
                     src={googleUser.photoURL}
-                    alt={googleUser.displayName || 'Google User'}
-                    className="w-6 h-6 rounded-full object-cover"
+                    alt={displayName || 'User'}
+                    className="w-6 h-6 rounded-full object-cover flex-shrink-0"
                   />
                 ) : (
-                  <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs">
+                  <div
+                    className={`w-6 h-6 rounded-full text-white flex items-center justify-center text-xs flex-shrink-0 ${
+                      isAdmin ? 'bg-purple-600' : effectiveHomeroom ? 'bg-indigo-600' : 'bg-blue-600'
+                    }`}
+                  >
                     <User className="w-3.5 h-3.5" />
                   </div>
                 )}
-                <span className="text-xs font-semibold text-slate-700 max-w-[110px] truncate hidden sm:inline">
-                  {teacherName || googleUser.displayName || googleUser.email}
-                </span>
-                {isHomeroomTeacher && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-blue-100 text-blue-800 border border-blue-200 hidden sm:inline-block">
-                    ครูประจำชั้น
+                <div className="hidden sm:flex flex-col leading-tight max-w-[130px] pr-0.5">
+                  <span className="text-[11px] font-bold text-slate-800 truncate">
+                    {displayName}
                   </span>
+                  {authUser?.username && (
+                    <span className="text-[9px] text-slate-500 font-mono truncate">
+                      @{authUser.username}
+                    </span>
+                  )}
+                </div>
+
+                {authUser && onOpenChangePassword && (
+                  <button
+                    type="button"
+                    onClick={onOpenChangePassword}
+                    className="p-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-full transition cursor-pointer"
+                    title="เปลี่ยนรหัสผ่านของฉัน"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                  </button>
                 )}
+
                 <button
                   type="button"
                   onClick={onLogout}
-                  className="p-1 text-slate-400 hover:text-rose-600 rounded-full transition cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-rose-600 hover:text-white hover:bg-rose-600 bg-rose-50 border border-rose-200 rounded-full transition cursor-pointer"
                   title="ออกจากระบบ"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
+                  <LogOut className="w-3 h-3" />
+                  <span className="hidden sm:inline">ออก</span>
                 </button>
               </div>
             ) : teacherName ? (
@@ -211,11 +257,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="text-xs font-semibold text-slate-700 max-w-[130px] truncate">
                   {teacherName}
                 </span>
-                {isHomeroomTeacher && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-blue-100 text-blue-800 border border-blue-200">
-                    ครูประจำชั้น
-                  </span>
-                )}
               </div>
             ) : null}
           </div>
@@ -226,7 +267,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       <nav className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-2xl py-2 px-3 print:hidden">
         <div
           className={`max-w-md mx-auto grid ${
-            isAdmin ? 'grid-cols-4' : isHomeroomTeacher ? 'grid-cols-3 max-w-sm' : 'grid-cols-2 max-w-xs'
+            isAdmin ? 'grid-cols-4' : effectiveHomeroom ? 'grid-cols-3 max-w-sm' : 'grid-cols-2 max-w-xs'
           } gap-1`}
         >
           {/* Tab 1: บันทึกการสอน (ทุกคนเห็น) */}
@@ -258,7 +299,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* Tab 3: แดชบอร์ด (แอดมิน และ ครูประจำชั้น) */}
-          {(isAdmin || isHomeroomTeacher) && (
+          {(isAdmin || effectiveHomeroom) && (
             <button
               type="button"
               onClick={() => handleTabClick('dashboard')}
@@ -291,8 +332,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </nav>
 
-      {/* Admin PIN Prompt Modal */}
-      {pinModalOpen && (
+      {/* Admin PIN Prompt Modal (Only rendered in legacy login-free mode) */}
+      {pinModalOpen && !isCredentialModeActive && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-xs rounded-3xl p-6 shadow-2xl space-y-4 text-center">
             <div className="w-12 h-12 rounded-full bg-purple-100 text-purple-600 mx-auto flex items-center justify-center">
@@ -304,7 +345,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 กรอกรหัส PIN แอดมิน
               </h3>
               <p className="text-xs text-slate-500 mt-1">
-                เพื่อเข้าถึงหน้าแดชบอร์ดและการตั้งค่าข้อมูลระบบ (ค่าเริ่มต้น: 1234)
+                เพื่อเข้าถึงหน้าแดชบอร์ดและการตั้งค่าข้อมูลระบบ
               </p>
             </div>
 
@@ -328,7 +369,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               {pinError && (
                 <p className="text-xs text-rose-600 font-medium">
-                  รหัส PIN ไม่ถูกต้อง (ลอง 1234)
+                  รหัส PIN ไม่ถูกต้อง
                 </p>
               )}
 

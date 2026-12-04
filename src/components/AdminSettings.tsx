@@ -30,10 +30,15 @@ import {
   PenTool,
   Link2,
   Power,
+  KeyRound,
+  Lock,
+  Edit3,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import schoolLogo from '../assets/school_logo.jpg';
 import signatureLukmarn from '../assets/signature_lukmarn.png';
-import { Classroom, Student, Teacher, Period, AppConfig, TeachingLog } from '../types';
+import { Classroom, Student, Teacher, Period, AppConfig, TeachingLog, TeacherRole } from '../types';
 import {
   createNewSpreadsheet,
   clearTeachingLogsInSheet,
@@ -48,6 +53,7 @@ import {
 } from '../services/firestoreSync';
 import {
   GasAllDataResponse,
+  GasTeacherCredentialEntry,
   isValidGasWebAppUrl,
   normalizeGasWebAppUrl,
   testGasConnection,
@@ -57,6 +63,8 @@ import {
   saveTeachersToGas,
   saveConfigToGas,
   clearLogsInGas,
+  hashPasswordGs2Client,
+  saveTeacherCredentialsBatchToGas,
 } from '../services/gasSheetsSync';
 import {
   DEFAULT_STUDENTS,
@@ -66,6 +74,8 @@ import {
   deduplicateStudents,
   sortClassroomStudents,
   stripStudentTitlePrefix,
+  deriveDefaultTeacherUsername,
+  resolveTeacherRole,
   StudentSortBy,
 } from '../data/initialData';
 
@@ -88,6 +98,7 @@ interface AdminSettingsProps {
   logs?: TeachingLog[];
   setLogs?: React.Dispatch<React.SetStateAction<TeachingLog[]>>;
   accessToken: string | null;
+  authToken?: string | null;
   onGoogleSignIn: () => Promise<void>;
 }
 
@@ -110,8 +121,14 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   logs = [],
   setLogs,
   accessToken,
+  authToken,
   onGoogleSignIn,
 }) => {
+  const getAuthHeaders = (includeJson = true): Record<string, string> => ({
+    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+  });
+
   const [activeTab, setActiveTab] = useState<
     'students' | 'teachers' | 'subjects' | 'periods' | 'sheets' | 'school' | 'backup'
   >('students');
@@ -134,6 +151,25 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   const [teacherSearch, setTeacherSearch] = useState<string>('');
   const [teacherFilterMode, setTeacherFilterMode] = useState<'all' | 'homeroom'>('all');
   const [uploadingSigTeacherId, setUploadingSigTeacherId] = useState<string | null>(null);
+
+  // Teacher Credential & Role Management State
+  const [isManagingCredentials, setIsManagingCredentials] = useState<boolean>(false);
+  const [issuedCredentialsModal, setIssuedCredentialsModal] = useState<Array<{
+    id: string;
+    name: string;
+    username: string;
+    password: string;
+    role: TeacherRole;
+    homeroomClassName?: string;
+  }> | null>(null);
+  const [credEditTeacher, setCredEditTeacher] = useState<Teacher | null>(null);
+  const [credEditUsername, setCredEditUsername] = useState<string>('');
+  const [credEditRole, setCredEditRole] = useState<TeacherRole>('teacher');
+  const [credEditHomeroomId, setCredEditHomeroomId] = useState<string>('');
+  const [credEditPassword, setCredEditPassword] = useState<string>('');
+  const [credShowPassword, setCredShowPassword] = useState<boolean>(false);
+  const [credEditError, setCredEditError] = useState<string | null>(null);
+  const [isSavingCredEdit, setIsSavingCredEdit] = useState<boolean>(false);
 
   // Add new subject
   const [newSubjectName, setNewSubjectName] = useState<string>('');
@@ -406,7 +442,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       // 2. Also write to server backend
       await fetch('/api/students', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           students,
           updatedBy: 'lukmarn.doloh@bangmaruad.ac.th',
@@ -431,14 +467,19 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     if (!newTeacherName.trim()) return;
 
     const matchedClass = classrooms.find((c) => c.id === newTeacherHomeroom);
-
-    const teacher: Teacher = {
-      id: `t-${Date.now()}`,
+    const id = `t-${Date.now()}`;
+    const baseTeacher: Teacher = {
+      id,
       name: newTeacherName.trim(),
       email: newTeacherEmail.trim() || undefined,
+      role: matchedClass ? 'homeroom' : 'teacher',
       homeroomClassroomId: matchedClass?.id,
       homeroomClassName: matchedClass?.name,
       roleTitle: matchedClass ? `ครูประจำชั้น ${matchedClass.name}` : undefined,
+    };
+    const teacher: Teacher = {
+      ...baseTeacher,
+      username: deriveDefaultTeacherUsername(baseTeacher),
     };
 
     const nextTeachers = [...teachers, teacher];
@@ -502,9 +543,281 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     await saveTeachersToFirestore(nextTeachers, 'lukmarn.doloh@bangmaruad.ac.th');
     fetch('/api/teachers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ teachers: nextTeachers }),
     }).catch(() => {});
+  };
+
+  const generateReadablePasswordClient = (length = 8): string => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+  };
+
+  const formatRoleLabel = (role: TeacherRole, homeroomClassName?: string) => {
+    if (role === 'admin') return 'แอดมิน';
+    if (role === 'homeroom') return homeroomClassName ? `ครูประจำชั้น ${homeroomClassName}` : 'ครูประจำชั้น';
+    return 'ครูผู้สอนทั่วไป';
+  };
+
+  const handleBatchGenerateCredentials = async (mode: 'generateMissing' | 'regenerateAllNonAdmin') => {
+    setIsManagingCredentials(true);
+    try {
+      let handledByServer = false;
+      try {
+        const res = await fetch('/api/auth/teacher-credentials', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ mode, gasWebAppUrl: config.gasWebAppUrl }),
+        });
+        if (res.status !== 404) {
+          const data = await res.json();
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.message || 'ไม่สามารถสร้างรหัสผ่านครูได้');
+          }
+          handledByServer = true;
+          if (Array.isArray(data.teachers)) {
+            setTeachers(data.teachers);
+            localStorage.setItem('teacher_app_teachers_v2', JSON.stringify(data.teachers));
+          }
+          if (Array.isArray(data.issuedCredentials) && data.issuedCredentials.length > 0) {
+            setIssuedCredentialsModal(data.issuedCredentials);
+            showToast(
+              data.sheetSynced
+                ? `สร้างบัญชีครู ${data.issuedCredentials.length} ท่าน และซิงค์ลง Google Sheet สำเร็จ`
+                : `สร้างบัญชีครู ${data.issuedCredentials.length} ท่าน เรียบร้อยแล้ว`
+            );
+          } else {
+            showToast('ครูทุกท่านมีชื่อผู้ใช้และรหัสผ่านครบเรียบร้อยแล้ว', 'info');
+          }
+        }
+      } catch (err: any) {
+        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+
+      if (!handledByServer) {
+        if (!isValidGasWebAppUrl(config.gasWebAppUrl)) {
+          throw new Error('กรุณาเชื่อมต่อเซิร์ฟเวอร์หรือตั้งค่า Google Apps Script URL ก่อนสร้างรหัสผ่านครู');
+        }
+        const nowIso = new Date().toISOString();
+        const issued: Array<{
+          id: string;
+          name: string;
+          username: string;
+          password: string;
+          role: TeacherRole;
+          homeroomClassName?: string;
+        }> = [];
+        const entries: GasTeacherCredentialEntry[] = [];
+        const usedUsernames = new Set(teachers.map((t) => deriveDefaultTeacherUsername(t)));
+
+        const updatedTeachers: Teacher[] = [];
+        for (const t of teachers) {
+          const role = resolveTeacherRole(t);
+          if (role === 'admin' || (mode === 'generateMissing' && t.hasPassword)) {
+            updatedTeachers.push({ ...t, username: deriveDefaultTeacherUsername(t), role });
+            continue;
+          }
+          let uname = deriveDefaultTeacherUsername(t);
+          let suffix = 1;
+          while (usedUsernames.has(uname) && deriveDefaultTeacherUsername(t) !== uname) {
+            uname = `${deriveDefaultTeacherUsername(t)}${++suffix}`;
+          }
+          usedUsernames.add(uname);
+          const pw = generateReadablePasswordClient(8);
+          const gs2 = await hashPasswordGs2Client(pw);
+          issued.push({
+            id: t.id,
+            name: t.name,
+            username: uname,
+            password: pw,
+            role,
+            homeroomClassName: t.homeroomClassName,
+          });
+          entries.push({
+            id: t.id,
+            name: t.name,
+            email: t.email,
+            username: uname,
+            role,
+            homeroomClassroomId: t.homeroomClassroomId,
+            homeroomClassName: t.homeroomClassName,
+            roleTitle: t.roleTitle,
+            passwordHash: gs2,
+            passwordUpdatedAt: nowIso,
+          });
+          updatedTeachers.push({
+            ...t,
+            username: uname,
+            role,
+            hasPassword: true,
+            passwordUpdatedAt: nowIso,
+          });
+        }
+
+        if (entries.length === 0) {
+          showToast('ครูทุกท่านมีชื่อผู้ใช้และรหัสผ่านครบเรียบร้อยแล้ว', 'info');
+          return;
+        }
+        const gasRes = await saveTeacherCredentialsBatchToGas(config.gasWebAppUrl!, entries);
+        if (!gasRes?.success) {
+          throw new Error(gasRes?.error || 'บันทึกรหัสผ่านลง Google Sheet ไม่สำเร็จ');
+        }
+        setTeachers(updatedTeachers);
+        localStorage.setItem('teacher_app_teachers_v2', JSON.stringify(updatedTeachers));
+        setIssuedCredentialsModal(issued);
+        showToast(`สร้างบัญชีครู ${issued.length} ท่าน และบันทึกลง Google Sheet สำเร็จ!`);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'เกิดข้อผิดพลาดในการสร้างบัญชีครู', 'error');
+    } finally {
+      setIsManagingCredentials(false);
+    }
+  };
+
+  const openCredentialEditModal = (t: Teacher) => {
+    setCredEditTeacher(t);
+    setCredEditUsername(deriveDefaultTeacherUsername(t));
+    setCredEditRole(resolveTeacherRole(t));
+    setCredEditHomeroomId(t.homeroomClassroomId || '');
+    setCredEditPassword('');
+    setCredShowPassword(false);
+    setCredEditError(null);
+  };
+
+  const handleSaveSingleTeacherCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credEditTeacher) return;
+    setCredEditError(null);
+
+    const cleanUsername = credEditUsername
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '');
+    if (cleanUsername.length < 3) {
+      setCredEditError('ชื่อผู้ใช้ต้องมีอย่างน้อย 3 ตัวอักษร (a-z, 0-9, ., _, -)');
+      return;
+    }
+    if (credEditRole === 'homeroom' && !credEditHomeroomId) {
+      setCredEditError('กรุณาเลือกห้องเรียนประจำชั้นสำหรับสิทธิ์ครูประจำชั้น');
+      return;
+    }
+    if (credEditPassword && credEditPassword.length < 6) {
+      setCredEditError('รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร (หรือเว้นว่างไว้เพื่อใช้รหัสผ่านเดิม)');
+      return;
+    }
+
+    setIsSavingCredEdit(true);
+    try {
+      let handledByServer = false;
+      try {
+        const res = await fetch('/api/auth/teacher-credentials', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({
+            mode: 'single',
+            teacherId: credEditTeacher.id,
+            username: cleanUsername,
+            role: credEditRole,
+            homeroomClassroomId: credEditRole === 'homeroom' ? credEditHomeroomId : '',
+            password: credEditPassword || undefined,
+            gasWebAppUrl: config.gasWebAppUrl,
+          }),
+        });
+        if (res.status !== 404) {
+          const data = await res.json();
+          if (!res.ok || !data?.success) {
+            throw new Error(data?.message || 'บันทึกข้อมูลบัญชีไม่สำเร็จ');
+          }
+          handledByServer = true;
+          if (Array.isArray(data.teachers)) {
+            setTeachers(data.teachers);
+            localStorage.setItem('teacher_app_teachers_v2', JSON.stringify(data.teachers));
+          }
+          const issued = Array.isArray(data.issuedCredentials) ? data.issuedCredentials : [];
+          setCredEditTeacher(null);
+          if (issued.length > 0) {
+            setIssuedCredentialsModal(issued);
+          }
+          showToast(
+            data.sheetSynced
+              ? `อัปเดตบัญชี "${credEditTeacher.name}" และซิงค์ลง Google Sheet สำเร็จ`
+              : `อัปเดตบัญชี "${credEditTeacher.name}" เรียบร้อยแล้ว`
+          );
+        }
+      } catch (err: any) {
+        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+          throw err;
+        }
+      }
+
+      if (!handledByServer) {
+        if (!isValidGasWebAppUrl(config.gasWebAppUrl)) {
+          throw new Error('กรุณาเชื่อมต่อเซิร์ฟเวอร์หรือตั้งค่า Google Apps Script URL ก่อนแก้ไขบัญชี');
+        }
+        const matchedClass =
+          credEditRole === 'homeroom' ? classrooms.find((c) => c.id === credEditHomeroomId) : undefined;
+        const nowIso = new Date().toISOString();
+        const passwordHash = credEditPassword ? await hashPasswordGs2Client(credEditPassword) : '';
+
+        const gasRes = await saveTeacherCredentialsBatchToGas(config.gasWebAppUrl!, [
+          {
+            id: credEditTeacher.id,
+            name: credEditTeacher.name,
+            email: credEditTeacher.email,
+            username: cleanUsername,
+            role: credEditRole,
+            homeroomClassroomId: credEditRole === 'homeroom' ? matchedClass?.id || '' : '',
+            homeroomClassName: credEditRole === 'homeroom' ? matchedClass?.name || '' : '',
+            roleTitle:
+              credEditRole === 'homeroom' && matchedClass
+                ? `ครูประจำชั้น ${matchedClass.name}`
+                : credEditTeacher.roleTitle,
+            passwordHash,
+            passwordUpdatedAt: credEditPassword ? nowIso : credEditTeacher.passwordUpdatedAt,
+          },
+        ]);
+        if (!gasRes?.success) {
+          throw new Error(gasRes?.error || 'อัปเดตข้อมูลใน Google Sheet ไม่สำเร็จ');
+        }
+
+        const nextTeachers = teachers.map((item) => {
+          if (item.id !== credEditTeacher.id) return item;
+          return {
+            ...item,
+            username: cleanUsername,
+            role: credEditRole,
+            homeroomClassroomId: credEditRole === 'homeroom' ? matchedClass?.id : undefined,
+            homeroomClassName: credEditRole === 'homeroom' ? matchedClass?.name : undefined,
+            hasPassword: Boolean(credEditPassword || item.hasPassword),
+            passwordUpdatedAt: credEditPassword ? nowIso : item.passwordUpdatedAt,
+          };
+        });
+        setTeachers(nextTeachers);
+        localStorage.setItem('teacher_app_teachers_v2', JSON.stringify(nextTeachers));
+        if (credEditPassword) {
+          setIssuedCredentialsModal([
+            {
+              id: credEditTeacher.id,
+              name: credEditTeacher.name,
+              username: cleanUsername,
+              password: credEditPassword,
+              role: credEditRole,
+              homeroomClassName: matchedClass?.name,
+            },
+          ]);
+        }
+        setCredEditTeacher(null);
+        showToast(`อัปเดตบัญชี "${credEditTeacher.name}" ลง Google Sheet สำเร็จ!`);
+      }
+    } catch (err: any) {
+      setCredEditError(err?.message || 'เกิดข้อผิดพลาดในการบันทึกบัญชี');
+    } finally {
+      setIsSavingCredEdit(false);
+    }
   };
 
   const handleTeacherSignatureFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -562,7 +875,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           await saveTeachersToFirestore(restored, 'lukmarn.doloh@bangmaruad.ac.th');
           fetch('/api/teachers', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify({ teachers: restored }),
           }).catch(() => {});
           showToast(`คืนค่ารายชื่อคุณครูทางการ ${DEFAULT_TEACHERS.length} ท่าน เรียบร้อยและซิงค์ขึ้นระบบแล้ว`);
@@ -593,7 +906,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           await saveTeachersToFirestore(nextTeachers, 'lukmarn.doloh@bangmaruad.ac.th');
           fetch('/api/teachers', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify({ teachers: nextTeachers }),
           }).catch(() => {});
         } catch {}
@@ -719,7 +1032,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       }
       fetch('/api/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ ...config, ...nextPartial }),
       }).catch(() => {});
 
@@ -749,7 +1062,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }
     fetch('/api/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ ...config, ...nextPartial }),
     }).catch(() => {});
     showToast(
@@ -771,7 +1084,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
     }
     fetch('/api/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ ...config, ...nextPartial }),
     }).catch(() => {});
     showToast('ยกเลิกการเชื่อมต่อ Google Apps Script URL แล้ว', 'info');
@@ -917,7 +1230,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
       }
       fetch('/api/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify(updatedConfig),
       }).catch((e) => console.warn('Sync to config API warning:', e));
 
@@ -1018,13 +1331,19 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         // 2. Clear Students
         setStudents([]);
 
-        // 3. Keep admin teacher account
+        // 3. Keep admin teacher account (preserving username, role & password status)
+        const existingAdmin = teachers.find((t) => t.id === 't-admin' || resolveTeacherRole(t) === 'admin');
         const cleanAdminTeacher: Teacher[] = [
           {
-            id: 't-admin',
-            name: 'นายลุกมาน ดอเลาะ',
-            email: 'lukmarn.doloh@bangmaruad.ac.th',
-            roleTitle: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
+            id: existingAdmin?.id || 't-admin',
+            name: existingAdmin?.name || 'นายลุกมาน ดอเลาะ',
+            email: existingAdmin?.email || 'lukmarn.doloh@bangmaruad.ac.th',
+            username: existingAdmin?.username || 'admin',
+            role: 'admin',
+            hasPassword: existingAdmin?.hasPassword,
+            passwordUpdatedAt: existingAdmin?.passwordUpdatedAt,
+            roleTitle: existingAdmin?.roleTitle || 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
+            signatureUrl: existingAdmin?.signatureUrl,
           },
         ];
         setTeachers(cleanAdminTeacher);
@@ -1040,7 +1359,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
 
         // 5. Reset on server
         try {
-          await fetch('/api/reset-data', { method: 'POST' });
+          await fetch('/api/reset-data', {
+            method: 'POST',
+            headers: getAuthHeaders(false),
+          });
         } catch (err) {
           console.warn('Reset server DB warning:', err);
         }
@@ -1117,7 +1439,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
         onClearAllLogsState?.(clearedAtIso);
 
         try {
-          await fetch('/api/clear-logs', { method: 'POST' });
+          await fetch('/api/clear-logs', {
+            method: 'POST',
+            headers: getAuthHeaders(false),
+          });
         } catch (err) {
           console.warn('Clear logs warning:', err);
         }
@@ -1260,7 +1585,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           await clearAllStudentsFromFirestore('lukmarn.doloh@bangmaruad.ac.th');
           await fetch('/api/students', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getAuthHeaders(),
             body: JSON.stringify({ students: [], updatedBy: 'lukmarn.doloh@bangmaruad.ac.th' }),
           });
         } catch {}
@@ -1707,7 +2032,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                       await saveTeachersToFirestore(teachers, 'lukmarn.doloh@bangmaruad.ac.th');
                       fetch('/api/teachers', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: getAuthHeaders(),
                         body: JSON.stringify({ teachers }),
                       }).catch(() => {});
                       showToast(
@@ -1733,6 +2058,52 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                 >
                   <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
                   <span>คืนค่ารายชื่อ {DEFAULT_TEACHERS.length} ท่าน</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Credential & Role Management Toolbar */}
+            <div className="p-3 rounded-xl bg-gradient-to-r from-indigo-50/90 to-purple-50/80 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div>
+                <div className="font-bold text-indigo-950 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-indigo-600" />
+                  <span>จัดการบัญชีผู้ใช้ (Username / Password) และสิทธิ์ 3 ระดับ</span>
+                </div>
+                <p className="text-[11px] text-indigo-800/80 mt-0.5">
+                  ตั้งค่าแล้ว {teachers.filter((t) => Boolean(t.hasPassword)).length}/{teachers.length} ท่าน • รหัสผ่านถูกเข้ารหัสก่อนบันทึกลง Google Sheet
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isManagingCredentials}
+                  onClick={() => void handleBatchGenerateCredentials('generateMissing')}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-[11px] flex items-center gap-1 shadow-xs transition cursor-pointer disabled:opacity-60"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{isManagingCredentials ? 'กำลังสร้าง...' : 'สร้าง User & Password ให้ครูที่ยังไม่มี'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isManagingCredentials}
+                  onClick={() =>
+                    setConfirmModal({
+                      isOpen: true,
+                      title: 'ยืนยันรีเซ็ตรหัสผ่านครูทุกท่าน (ยกเว้นแอดมิน)?',
+                      description:
+                        'ระบบจะสุ่มสร้างรหัสผ่านใหม่ให้คุณครูและครูประจำชั้นทุกท่าน (บัญชีแอดมินยังคงรหัสผ่านเดิม) และซิงค์ขึ้น Google Sheet ทันที รหัสผ่านเดิมของครูจะไม่สามารถใช้งานได้อีก',
+                      confirmText: 'ยืนยันรีเซ็ตรหัสผ่านทั้งหมด',
+                      isDanger: true,
+                      onConfirm: () => {
+                        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+                        void handleBatchGenerateCredentials('regenerateAllNonAdmin');
+                      },
+                    })
+                  }
+                  className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 font-bold rounded-xl text-[11px] flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>รีเซ็ต/สร้างใหม่ทั้งหมด</span>
                 </button>
               </div>
             </div>
@@ -1848,7 +2219,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                     (t.homeroomClassName && t.homeroomClassName.includes(teacherSearch))
                   );
                 })
-                .map((t, idx) => (
+                .map((t, idx) => {
+                  const tRole = resolveTeacherRole(t);
+                  const tUsername = deriveDefaultTeacherUsername(t);
+                  return (
                   <div
                     key={t.id}
                     className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs hover:bg-slate-50 transition"
@@ -1860,24 +2234,45 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold text-slate-800">{t.name}</span>
-                          {t.homeroomClassName && (
-                            <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-md text-[10px] font-bold">
-                              ประจำชั้น {t.homeroomClassName}
-                            </span>
-                          )}
-                          {t.roleTitle && (
-                            <span className="text-[10px] text-slate-500 hidden sm:inline">
-                              ({t.roleTitle})
-                            </span>
-                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              tRole === 'admin'
+                                ? 'bg-purple-100 text-purple-800'
+                                : tRole === 'homeroom'
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {formatRoleLabel(tRole, t.homeroomClassName)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+                              t.hasPassword
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                            }`}
+                          >
+                            {t.hasPassword ? 'ตั้งรหัสผ่านแล้ว' : 'ยังไม่ตั้งรหัสผ่าน'}
+                          </span>
                         </div>
-                        {t.email && (
-                          <span className="text-[10px] text-slate-400 block truncate">{t.email}</span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500 mt-0.5">
+                          <span className="font-mono font-semibold text-indigo-700">@{tUsername}</span>
+                          {t.email && <span className="truncate text-slate-400">• {t.email}</span>}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
+                    <div className="flex items-center flex-wrap gap-1.5 self-end sm:self-center flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openCredentialEditModal(t)}
+                        className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                        title="แก้ไข Username, สิทธิ์การใช้งาน และรหัสผ่าน"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>บัญชี/รหัสผ่าน</span>
+                      </button>
+
                       {t.signatureUrl ? (
                         <div className="flex items-center gap-1.5 bg-white border border-emerald-200 rounded-xl p-1 pl-2">
                           <img
@@ -1932,7 +2327,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -2402,7 +2798,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                     await saveSchoolConfigToFirestore(config);
                     fetch('/api/config', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: getAuthHeaders(),
                       body: JSON.stringify(config),
                     }).catch(() => {});
                     showToast(
@@ -2641,14 +3037,32 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               </div>
             </div>
 
+            {/* Credential Login (3-Role RBAC) requirement toggle */}
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 cursor-pointer">
+              <div className="text-xs">
+                <span className="font-bold text-indigo-950 block">
+                  บังคับเข้าสู่ระบบด้วย Username &amp; Password พร้อมแบ่งสิทธิ์ 3 ระดับ (แนะนำ)
+                </span>
+                <span className="text-[11px] text-indigo-800/80 block mt-0.5">
+                  แยกสิทธิ์อัตโนมัติระหว่าง ครูผู้สอนทั่วไป / ครูประจำชั้น (ดูแดชบอร์ดเฉพาะห้อง) / แอดมิน (ดูภาพรวมทั้งโรงเรียนและจัดการระบบ)
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={config.requireCredentialLogin !== false}
+                onChange={(e) => setConfig({ ...config, requireCredentialLogin: e.target.checked })}
+                className="w-5 h-5 accent-indigo-600 rounded cursor-pointer flex-shrink-0"
+              />
+            </label>
+
             {/* Optional Google Login requirement toggle */}
             <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
               <div className="text-xs">
                 <span className="font-bold text-slate-800 block">
-                  บังคับให้ครูเข้าสู่ระบบ Google (@{config.allowedDomain || 'bangmaruad.ac.th'}) ก่อนใช้งาน
+                  บังคับเข้าสู่ระบบ Google Workspace (@{config.allowedDomain || 'bangmaruad.ac.th'}) เพิ่มเติม
                 </span>
                 <span className="text-[11px] text-slate-500 block mt-0.5">
-                  ปิดไว้ (ค่าเริ่มต้น) เพื่อให้ครูแค่เลือกรายชื่อจากเมนูหน้าแรกแล้วบันทึกสอนและอัปโหลดรูปกิจกรรมได้ทันทีโดยไม่ต้อง Login
+                  เปิดไว้เมื่อต้องการให้ครูยืนยันตัวตนด้วยอีเมล Google ของโรงเรียนร่วมด้วย
                 </span>
               </div>
               <input
@@ -2663,14 +3077,15 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
               <div>
                 <label className="block font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
                   <Shield className="w-3.5 h-3.5 text-indigo-600" />
-                  รหัสผ่านสำหรับเข้าหน้าแอดมิน (Admin PIN):
+                  รหัส PIN สำรอง (ใช้เฉพาะกรณีปิดการเข้าสู่ระบบด้วย User/Password):
                 </label>
                 <input
                   type="password"
                   maxLength={6}
                   value={config.adminPin}
                   onChange={(e) => setConfig({ ...config, adminPin: e.target.value })}
-                  className="w-36 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-center font-mono tracking-widest text-sm"
+                  disabled={config.requireCredentialLogin !== false}
+                  className="w-36 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-center font-mono tracking-widest text-sm disabled:opacity-50"
                 />
               </div>
 
@@ -2693,7 +3108,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                     await saveSchoolConfigToFirestore(payload);
                     fetch('/api/config', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: getAuthHeaders(),
                       body: JSON.stringify({ ...config, dataVersion }),
                     }).catch(() => {});
                     showToast('บันทึกข้อมูลโรงเรียนและอัปเดตให้ครูทุกคนเรียบร้อยแล้ว!');
@@ -2825,12 +3240,12 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                     ]);
                     fetch('/api/students', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: getAuthHeaders(),
                       body: JSON.stringify({ students, updatedBy: 'lukmarn.doloh@bangmaruad.ac.th' }),
                     }).catch(() => {});
                     fetch('/api/teachers', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: getAuthHeaders(),
                       body: JSON.stringify({ teachers }),
                     }).catch(() => {});
                     showToast(
@@ -3061,6 +3476,203 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
                 {confirmModal.confirmText}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ONE-TIME ISSUED CREDENTIALS MODAL */}
+      {issuedCredentialsModal && issuedCredentialsModal.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 border border-slate-200 max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 text-indigo-600" />
+                  <span>ข้อมูล Username &amp; Password สำหรับแจ้งคุณครู ({issuedCredentialsModal.length} ท่าน)</span>
+                </h3>
+                <p className="text-xs text-amber-700 font-medium mt-1">
+                  กรุณาคัดลอกหรือบันทึกเก็บไว้แจ้งคุณครูทันที รหัสผ่านเริ่มต้นจะแสดงเพียงครั้งนี้ครั้งเดียวเพื่อความปลอดภัย
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIssuedCredentialsModal(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto border border-slate-200 rounded-2xl divide-y divide-slate-100 text-xs">
+              {issuedCredentialsModal.map((item) => (
+                <div key={item.id} className="p-3 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50">
+                  <div>
+                    <div className="font-bold text-slate-800">{item.name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      สิทธิ์: {formatRoleLabel(item.role, item.homeroomClassName)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono">
+                    <span className="px-2.5 py-1 bg-indigo-50 text-indigo-800 rounded-lg border border-indigo-200 font-bold">
+                      User: {item.username}
+                    </span>
+                    <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 rounded-lg border border-emerald-200 font-bold">
+                      Pass: {item.password}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = issuedCredentialsModal
+                    .map(
+                      (item) =>
+                        `${item.name} (${formatRoleLabel(item.role, item.homeroomClassName)}) | Username: ${item.username} | Password: ${item.password}`
+                    )
+                    .join('\n');
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    showToast('คัดลอกรายชื่อ Username และ Password ทั้งหมดเรียบร้อยแล้ว');
+                  } catch {
+                    showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาคัดลอกจากหน้าจอ', 'error');
+                  }
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4" />
+                <span>คัดลอกทั้งหมดเพื่อส่งแจ้งครู</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedCredentialsModal(null)}
+                className="py-2.5 px-5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+              >
+                ปิดหน้าต่าง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SINGLE TEACHER CREDENTIAL & ROLE EDIT MODAL */}
+      {credEditTeacher && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 border border-slate-200">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-indigo-600" />
+                  <span>ตั้งค่าบัญชีและสิทธิ์ครู</span>
+                </h3>
+                <p className="text-xs text-slate-600 font-semibold mt-0.5">{credEditTeacher.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCredEditTeacher(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {credEditError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl font-medium">
+                {credEditError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSingleTeacherCredential} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  ชื่อผู้ใช้ (Username):
+                </label>
+                <input
+                  type="text"
+                  value={credEditUsername}
+                  onChange={(e) => setCredEditUsername(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-mono font-semibold"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  ระดับสิทธิ์การใช้งาน:
+                </label>
+                <select
+                  value={credEditRole}
+                  onChange={(e) => setCredEditRole(e.target.value as TeacherRole)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold cursor-pointer"
+                >
+                  <option value="teacher">ครูผู้สอนทั่วไป (บันทึกสอน + ประวัติตนเอง)</option>
+                  <option value="homeroom">ครูประจำชั้น (บันทึกสอน + ประวัติ + แดชบอร์ดประจำห้อง)</option>
+                  <option value="admin">แอดมิน (ดูภาพรวมทั้งโรงเรียน + จัดการข้อมูลระบบ)</option>
+                </select>
+              </div>
+
+              {credEditRole === 'homeroom' && (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    ห้องเรียนที่ประจำชั้น <span className="text-rose-500">*</span>:
+                  </label>
+                  <select
+                    value={credEditHomeroomId}
+                    onChange={(e) => setCredEditHomeroomId(e.target.value)}
+                    className="w-full bg-blue-50/70 border border-blue-200 rounded-xl px-3 py-2 font-semibold cursor-pointer"
+                    required
+                  >
+                    <option value="">-- เลือกห้องเรียนประจำชั้น --</option>
+                    {classrooms.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  ตั้ง/เปลี่ยนรหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร • เว้นว่างถ้าใช้รหัสเดิม):
+                </label>
+                <div className="relative">
+                  <input
+                    type={credShowPassword ? 'text' : 'password'}
+                    placeholder="เว้นว่างไว้หากไม่ต้องการเปลี่ยนรหัสผ่าน"
+                    value={credEditPassword}
+                    onChange={(e) => setCredEditPassword(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-10 py-2 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCredShowPassword((prev) => !prev)}
+                    className="p-1 text-slate-400 hover:text-slate-600 absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                  >
+                    {credShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCredEditTeacher(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCredEdit}
+                  className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingCredEdit ? 'กำลังบันทึก...' : 'บันทึกบัญชี & ซิงค์ชีต'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
