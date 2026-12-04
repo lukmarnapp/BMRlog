@@ -30,6 +30,7 @@ import { CameraCapture } from './CameraCapture';
 import { appendTeachingLogToSheet, createNewSpreadsheet } from '../services/googleSheets';
 import { isValidGasWebAppUrl, saveTeachingLogToGas } from '../services/gasSheetsSync';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { readApiJsonSafe } from '../utils/safeApiJson';
 import schoolLogo from '../assets/school_logo.jpg';
 
 const TeachingSummaryModal = lazyWithRetry(() =>
@@ -186,9 +187,9 @@ export const TeacherLogForm: React.FC<TeacherLogFormProps> = ({
         const res = await fetch('/api/admin-students', {
           headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         });
-        const data = await res.json();
-        if (Array.isArray(data.students)) {
-          setStudentSyncSuccessMsg(`ลิงก์ข้อมูลนักเรียนสำเร็จ ${data.students.length} คน จากแอดมิน (lukmarn.doloh@bangmaruad.ac.th)`);
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable && parsed.ok && Array.isArray(parsed.data?.students)) {
+          setStudentSyncSuccessMsg(`ลิงก์ข้อมูลนักเรียนสำเร็จ ${parsed.data.students.length} คน จากแอดมิน (lukmarn.doloh@bangmaruad.ac.th)`);
           setTimeout(() => setStudentSyncSuccessMsg(null), 5000);
         }
       }

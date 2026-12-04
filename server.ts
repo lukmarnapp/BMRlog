@@ -47,7 +47,7 @@ const DEFAULT_CONFIG = {
   approverPosition: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
   approverSignatureUrl: '/signature_lukmarn.png',
   gasWebAppUrl: process.env.VITE_GAS_WEB_APP_URL || '',
-  disableFirestore: Boolean(process.env.VITE_GAS_WEB_APP_URL),
+  disableFirestore: true,
   requireGoogleLogin: false,
   requireCredentialLogin: true,
 };
@@ -375,6 +375,10 @@ function readDb() {
       }
       if (parsed.config.requireCredentialLogin === undefined) {
         parsed.config.requireCredentialLogin = true;
+        dirty = true;
+      }
+      if (parsed.config.disableFirestore === undefined) {
+        parsed.config.disableFirestore = true;
         dirty = true;
       }
     }
@@ -1418,6 +1422,11 @@ async function startServer() {
     data.updatedAt = new Date().toISOString();
     writeDb(data);
     res.json({ success: true, message: 'All mock data reset successfully' });
+  });
+
+  // Never fall through to SPA HTML for /api/* routes
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ success: false, message: 'ไม่พบปลายทาง API ที่เรียกใช้งาน' });
   });
 
   // Vite middleware mode in development

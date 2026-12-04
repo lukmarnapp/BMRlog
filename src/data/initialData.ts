@@ -431,7 +431,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   approverPosition: 'รองผู้อำนวยการโรงเรียนบ้านบางมะรวด',
   approverSignatureUrl: '/signature_lukmarn.png',
   gasWebAppUrl: ((import.meta as any).env?.VITE_GAS_WEB_APP_URL || '').trim(),
-  disableFirestore: Boolean(((import.meta as any).env?.VITE_GAS_WEB_APP_URL || '').trim()),
+  disableFirestore: true,
   requireGoogleLogin: false,
   requireCredentialLogin: true,
 };

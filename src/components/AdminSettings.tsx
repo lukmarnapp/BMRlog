@@ -78,6 +78,7 @@ import {
   resolveTeacherRole,
   StudentSortBy,
 } from '../data/initialData';
+import { readApiJsonSafe } from '../utils/safeApiJson';
 
 interface AdminSettingsProps {
   classrooms: Classroom[];
@@ -571,9 +572,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           headers: getAuthHeaders(),
           body: JSON.stringify({ mode, gasWebAppUrl: config.gasWebAppUrl }),
         });
-        if (res.status !== 404) {
-          const data = await res.json();
-          if (!res.ok || !data?.success) {
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable) {
+          const data = parsed.data;
+          if (!parsed.ok || !data?.success) {
             throw new Error(data?.message || 'ไม่สามารถสร้างรหัสผ่านครูได้');
           }
           handledByServer = true;
@@ -593,7 +595,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           }
         }
       } catch (err: any) {
-        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (err?.message && !msg.includes('fetch') && !msg.includes('network')) {
           throw err;
         }
       }
@@ -727,9 +730,10 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
             gasWebAppUrl: config.gasWebAppUrl,
           }),
         });
-        if (res.status !== 404) {
-          const data = await res.json();
-          if (!res.ok || !data?.success) {
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable) {
+          const data = parsed.data;
+          if (!parsed.ok || !data?.success) {
             throw new Error(data?.message || 'บันทึกข้อมูลบัญชีไม่สำเร็จ');
           }
           handledByServer = true;
@@ -749,7 +753,8 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
           );
         }
       } catch (err: any) {
-        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (err?.message && !msg.includes('fetch') && !msg.includes('network')) {
           throw err;
         }
       }
@@ -1074,7 +1079,7 @@ export const AdminSettings: React.FC<AdminSettingsProps> = ({
   };
 
   const handleDisconnectGas = () => {
-    const nextPartial: Partial<AppConfig> = { gasWebAppUrl: '', disableFirestore: false };
+    const nextPartial: Partial<AppConfig> = { gasWebAppUrl: '' };
     setGasUrlInput('');
     setGasStatusInfo(null);
     if (onUpdateConfig) {

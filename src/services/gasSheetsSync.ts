@@ -100,12 +100,13 @@ function prepareLogForGas(log: TeachingLog): TeachingLog {
 }
 
 async function parseGasJsonResponse<T>(res: Response): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const text = await res.text();
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${text.slice(0, 180) || 'Google Apps Script ตอบกลับผิดพลาด'}`);
   }
   const trimmed = text.trim();
-  if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
+  if (contentType.includes('text/html') || trimmed.startsWith('<')) {
     throw new Error(
       'Google Apps Script ส่งกลับหน้า HTML แทน JSON โปรดตรวจสอบว่าได้วาง code.gs เวอร์ชันล่าสุดและ Deploy เป็น Web app (สิทธิ์เข้าถึง: Anyone / ทุกคน) แล้ว'
     );
@@ -143,7 +144,25 @@ async function callGasViaProxy<T>(
       }),
       signal: controller.signal,
     });
-    return await parseGasJsonResponse<T>(res);
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text();
+    const trimmed = rawText.trim();
+    if (res.status === 404 || res.status === 405 || contentType.includes('text/html') || trimmed.startsWith('<')) {
+      throw new Error('HTTP 404: Static host without /api/gas-proxy');
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}: ${trimmed.slice(0, 180) || 'GAS Proxy Error'}`);
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error('ไม่สามารถอ่านข้อมูล JSON จาก Google Apps Script ได้');
+    }
+    if (parsed && parsed.success === false && (parsed.error || parsed.message)) {
+      throw new Error(String(parsed.error || parsed.message));
+    }
+    return parsed as T;
   } finally {
     clearTimeout(timer);
   }

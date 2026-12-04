@@ -73,6 +73,7 @@ import { SecureTeacherLogin } from './components/SecureTeacherLogin';
 import { ShareQrModal } from './components/ShareQrModal';
 import { ChunkErrorBoundary } from './components/ChunkErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { readApiJsonSafe } from './utils/safeApiJson';
 import {
   Wifi,
   WifiOff,
@@ -907,19 +908,19 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ accessToken: gToken }),
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.success && data?.user && data?.token) {
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable) {
+          if (parsed.ok && parsed.data?.success && parsed.data?.user && parsed.data?.token) {
             lastServerEtagRef.current = '';
-            setAuthToken(data.token);
-            setAuthUser(data.user);
-            setTeacherName(data.user.name);
+            setAuthToken(parsed.data.token);
+            setAuthUser(parsed.data.user);
+            setTeacherName(parsed.data.user.name);
             return;
           }
-        } else if (res.status === 401 || res.status === 403) {
-          const errData = await res.json().catch(() => ({}));
-          if (errData?.message) setAuthErrorMessage(errData.message);
-          return;
+          if (res.status === 401 || res.status === 403) {
+            if (parsed.data?.message) setAuthErrorMessage(parsed.data.message);
+            return;
+          }
         }
       } catch {
         // Static host fallback below
@@ -1323,7 +1324,9 @@ export default function App() {
         logsClearedAt: data.config.logsClearedAt || prev.logsClearedAt,
         gasWebAppUrl: prev.gasWebAppUrl || data.config.gasWebAppUrl || '',
         disableFirestore:
-          prev.gasWebAppUrl ? prev.disableFirestore : Boolean(data.config.disableFirestore ?? prev.disableFirestore),
+          data.config.disableFirestore !== undefined
+            ? Boolean(data.config.disableFirestore)
+            : prev.disableFirestore,
         requireGoogleLogin:
           data.config.requireGoogleLogin !== undefined
             ? Boolean(data.config.requireGoogleLogin)
@@ -1449,10 +1452,17 @@ export default function App() {
       detachFirestoreListeners();
       cloudLogsRef.current = [];
       hasCloudSnapshotRef.current = false;
-    } else if (googleUser && !listenersAttachedRef.current) {
+    } else if (googleUser && !listenersAttachedRef.current && !firestoreQuotaStatus.readExhausted) {
       attachFirestoreListeners(true);
     }
-  }, [config.disableFirestore, googleUser]);
+  }, [config.disableFirestore, googleUser, firestoreQuotaStatus.readExhausted]);
+
+  // Immediately detach active Firestore listeners if daily read & write quotas are hit so background retries stop
+  useEffect(() => {
+    if (firestoreQuotaStatus.readExhausted && firestoreQuotaStatus.writeExhausted) {
+      detachFirestoreListeners();
+    }
+  }, [firestoreQuotaStatus.readExhausted, firestoreQuotaStatus.writeExhausted]);
 
   // Re-scope only teachingLogs listener cleanly if role/homeroomClassroomId resolves after auth
   useEffect(() => {
@@ -1641,11 +1651,11 @@ export default function App() {
     };
   }, [config.gasWebAppUrl, isOnline]);
 
-  // Free fallback: automatically pull logs from Google Sheet whenever Firestore hits read quota limit
+  // Free fallback: automatically pull logs from Google Sheet whenever Firestore is disabled (without GAS) or hits read quota limit
   useEffect(() => {
-    if (config.disableFirestore) return;
     if (!googleUser || !accessToken || !config.spreadsheetId || !isOnline) return;
-    if (!firestoreQuotaStatus.readExhausted) return;
+    if (isValidGasWebAppUrl(config.gasWebAppUrl)) return;
+    if (!config.disableFirestore && !firestoreQuotaStatus.readExhausted) return;
 
     void pullLogsFromGoogleSheet(accessToken, { silent: true });
     if (!isAdmin && !isHomeroomTeacher) return;
@@ -1656,7 +1666,7 @@ export default function App() {
       }
     }, 60000);
     return () => clearInterval(timer);
-  }, [config.disableFirestore, googleUser, accessToken, config.spreadsheetId, isOnline, firestoreQuotaStatus.readExhausted, isAdmin, isHomeroomTeacher]);
+  }, [config.disableFirestore, config.gasWebAppUrl, googleUser, accessToken, config.spreadsheetId, isOnline, firestoreQuotaStatus.readExhausted, isAdmin, isHomeroomTeacher]);
 
   // Automatic database sync triggered on every login (interactive sign-in or restored auth session)
   const syncDatabaseOnLogin = async (
@@ -1698,9 +1708,9 @@ export default function App() {
           cache: 'no-store',
           headers: getApiAuthHeaders(),
         });
-        if (serverRes.ok) {
-          const serverData = await serverRes.json();
-          if (serverData) applyServerAppData(serverData);
+        const parsed = await readApiJsonSafe(serverRes);
+        if (parsed.serverAvailable && parsed.ok && parsed.data) {
+          applyServerAppData(parsed.data);
         }
       } catch {
         // Offline / static host without /api/app-data
@@ -1744,7 +1754,12 @@ export default function App() {
           spreadsheetIdOverride: configRef.current.spreadsheetId,
           sheetNameOverride: configRef.current.sheetName,
         });
-        if (getFirestoreQuotaStatus().readExhausted || userIsAdmin || isInteractive) {
+        if (
+          configRef.current.disableFirestore ||
+          getFirestoreQuotaStatus().readExhausted ||
+          userIsAdmin ||
+          isInteractive
+        ) {
           sheetPulledCount = await pullLogsFromGoogleSheet(effectiveToken, { silent: true });
         }
       }
@@ -1788,18 +1803,16 @@ export default function App() {
   const refreshAuthStatus = async () => {
     try {
       const res = await fetch('/api/auth/status', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success) {
-          setAuthStatus({
-            hasAdminAccount: Boolean(data.hasAdminAccount),
-            hasEnvAdminBootPassword: Boolean(data.hasEnvAdminBootPassword),
-            teacherAccountsCount: Number(data.teacherAccountsCount || 0),
-            totalTeachers: Number(data.totalTeachers || 0),
-            mode: 'server',
-          });
-          return;
-        }
+      const parsed = await readApiJsonSafe(res);
+      if (parsed.serverAvailable && parsed.ok && parsed.data?.success) {
+        setAuthStatus({
+          hasAdminAccount: Boolean(parsed.data.hasAdminAccount),
+          hasEnvAdminBootPassword: Boolean(parsed.data.hasEnvAdminBootPassword),
+          teacherAccountsCount: Number(parsed.data.teacherAccountsCount || 0),
+          totalTeachers: Number(parsed.data.totalTeachers || 0),
+          mode: 'server',
+        });
+        return;
       }
     } catch {
       // Static host fallback below
@@ -1836,11 +1849,12 @@ export default function App() {
         );
         const res = await fetch('/api/app-data', { headers });
         if (res.status === 304 || !res.ok) return;
+        const parsed = await readApiJsonSafe(res);
+        if (!parsed.serverAvailable || !parsed.data) return;
         const etag = res.headers.get('ETag');
         if (etag) lastServerEtagRef.current = etag;
-        const data = await res.json();
         if (!isMounted) return;
-        applyServerAppData(data);
+        applyServerAppData(parsed.data);
       } catch {
         // Fallback to local storage gracefully if offline
       }
@@ -1900,8 +1914,9 @@ export default function App() {
       const res = await fetch('/api/admin-students', {
         headers: getApiAuthHeaders(),
       });
-      if (res.ok) {
-        const data = await res.json();
+      const parsed = await readApiJsonSafe(res);
+      if (parsed.serverAvailable && parsed.ok && parsed.data) {
+        const data = parsed.data;
         const apiStudents = deduplicateStudents(Array.isArray(data.students) ? data.students : []);
         if (apiStudents.length >= DEFAULT_STUDENTS.length) {
           setStudents(apiStudents);
@@ -1959,9 +1974,10 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password }),
         });
-        if (res.status !== 404) {
-          const data = await res.json();
-          if (!res.ok || !data?.success || !data?.user) {
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable) {
+          const data = parsed.data;
+          if (!parsed.ok || !data?.success || !data?.user) {
             throw new Error(data?.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
           }
           handledByServer = true;
@@ -1975,7 +1991,8 @@ export default function App() {
           void handleRefreshLogs();
         }
       } catch (err: any) {
-        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (err?.message && !msg.includes('fetch') && !msg.includes('network')) {
           throw err;
         }
       }
@@ -1983,7 +2000,9 @@ export default function App() {
       if (!handledByServer) {
         const gasUrl = configRef.current.gasWebAppUrl;
         if (!isValidGasWebAppUrl(gasUrl) || !gasUrl) {
-          throw new Error('ไม่สามารถติดต่อเซิร์ฟเวอร์หรือ Google Script URL ได้');
+          throw new Error(
+            'หน้าเว็บนี้เป็นโหมด Static (ไม่พบเซิร์ฟเวอร์ /api) และยังไม่ได้ตั้งค่า Google Apps Script URL — หากเป็นแอดมิน กรุณากดปุ่ม "เข้าสู่ระบบด้วย @bangmaruad.ac.th" ด้านล่างเพื่อเข้าตั้งค่า Google Apps Script URL หรือใช้งานผ่านลิงก์ระบบหลัก'
+          );
         }
         const gasRes = await loginWithCredentialsInGas(gasUrl, { username, password });
         if (!gasRes?.success || !gasRes?.user) {
@@ -2016,9 +2035,10 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, password }),
         });
-        if (res.status !== 404) {
-          const data = await res.json();
-          if (!res.ok || !data?.success || !data?.user) {
+        const parsed = await readApiJsonSafe(res);
+        if (parsed.serverAvailable) {
+          const data = parsed.data;
+          if (!parsed.ok || !data?.success || !data?.user) {
             throw new Error(data?.message || 'ไม่สามารถตั้งค่าบัญชีแอดมินได้');
           }
           handledByServer = true;
@@ -2039,7 +2059,8 @@ export default function App() {
           void handleRefreshLogs();
         }
       } catch (err: any) {
-        if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+        const msg = String(err?.message || '').toLowerCase();
+        if (err?.message && !msg.includes('fetch') && !msg.includes('network')) {
           throw err;
         }
       }
@@ -2047,7 +2068,9 @@ export default function App() {
       if (!handledByServer) {
         const gasUrl = configRef.current.gasWebAppUrl;
         if (!isValidGasWebAppUrl(gasUrl) || !gasUrl) {
-          throw new Error('ไม่สามารถติดต่อเซิร์ฟเวอร์หรือ Google Script URL ได้');
+          throw new Error(
+            'หน้าเว็บนี้เป็นโหมด Static (ไม่พบเซิร์ฟเวอร์ /api) และยังไม่ได้ตั้งค่า Google Apps Script URL — กรุณาเข้าสู่ระบบด้วย @bangmaruad.ac.th เพื่อตั้งค่า Google Apps Script URL ก่อน'
+          );
         }
         const gasRes = await claimAdminInGas(gasUrl, { username, password });
         if (!gasRes?.success || !gasRes?.user) {
@@ -2104,15 +2127,17 @@ export default function App() {
               newPassword: cpNewPw,
             }),
           });
-          if (res.status !== 404) {
-            const data = await res.json();
-            if (!res.ok || !data?.success) {
+          const parsed = await readApiJsonSafe(res);
+          if (parsed.serverAvailable) {
+            const data = parsed.data;
+            if (!parsed.ok || !data?.success) {
               throw new Error(data?.message || 'เปลี่ยนรหัสผ่านไม่สำเร็จ');
             }
             handledByServer = true;
           }
         } catch (err: any) {
-          if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
+          const msg = String(err?.message || '').toLowerCase();
+          if (err?.message && !msg.includes('fetch') && !msg.includes('network')) {
             throw err;
           }
         }
@@ -2223,7 +2248,10 @@ export default function App() {
       configRef.current.disableFirestore
         ? Promise.resolve(null)
         : fetchTeachingLogsAndTombstonesFromFirestore(firestoreLogScopeRef.current),
-      fetch('/api/app-data', { headers: getApiAuthHeaders() }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/app-data', { headers: getApiAuthHeaders() }).then(async (r) => {
+        const parsed = await readApiJsonSafe(r);
+        return parsed.serverAvailable && parsed.ok ? parsed.data : null;
+      }),
       !hasGasApi && accessToken && configRef.current.spreadsheetId
         ? fetchTeachingLogsFromSheet(
             accessToken,

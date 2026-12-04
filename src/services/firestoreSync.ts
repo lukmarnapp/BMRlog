@@ -56,8 +56,8 @@ export interface FirestoreQuotaStatus {
   detectedAt?: string;
 }
 
-// In-memory circuit breaker for Firestore quota exhaustion + optional complete Firestore bypass
-let firestoreDisabledByConfig = false;
+// In-memory circuit breaker for Firestore quota exhaustion + optional complete Firestore bypass (default off to protect free quota)
+let firestoreDisabledByConfig = true;
 
 export function setFirestoreDisabled(disabled: boolean): void {
   firestoreDisabledByConfig = Boolean(disabled);

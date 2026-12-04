@@ -13,10 +13,11 @@
     "approverName": "นายลุกมาน ดอเลาะ",
     "approverPosition": "รองผู้อำนวยการโรงเรียนบ้านบางมะรวด",
     "approverSignatureUrl": "/signature_lukmarn.png",
-    "requireCredentialLogin": true
+    "requireCredentialLogin": true,
+    "disableFirestore": true
   },
   "logs": [],
-  "updatedAt": "2026-12-04T03:02:51.586Z",
+  "updatedAt": "2026-12-04T04:53:17.336Z",
   "students": [
     {
       "id": "s_m1_1_01",
