@@ -3,8 +3,8 @@
     "schoolName": "โรงเรียนบ้านบางมะรวด",
     "subDistrict": "สำนักงานเขตพื้นที่การศึกษาประถมศึกษาปัตตานี เขต 1",
     "developerName": "นายลุกมาน ดอเลาะ",
-    "spreadsheetId": "",
-    "spreadsheetUrl": "",
+    "spreadsheetId": "1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM",
+    "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1VdgQknVsUUBFZh9InoP33wdoOhTOvzl-a8tfZjJAcZM/edit",
     "sheetName": "บันทึกการสอน",
     "adminPin": "1234",
     "currentSemester": "ภาคเรียนที่ 2",
@@ -12,10 +12,11 @@
     "allowedDomain": "bangmaruad.ac.th",
     "approverName": "นายลุกมาน ดอเลาะ",
     "approverPosition": "รองผู้อำนวยการโรงเรียนบ้านบางมะรวด",
-    "approverSignatureUrl": "/signature_lukmarn.png"
+    "approverSignatureUrl": "/signature_lukmarn.png",
+    "requireCredentialLogin": true
   },
   "logs": [],
-  "updatedAt": "2026-11-27T06:59:17.025Z",
+  "updatedAt": "2026-12-04T03:02:51.586Z",
   "students": [
     {
       "id": "s_m1_1_01",
@@ -3542,232 +3543,369 @@
   ],
   "teachers": [
     {
-      "id": "t-admin",
-      "name": "นายลุกมาน ดอเลาะ",
-      "email": "lukmarn.doloh@bangmaruad.ac.th",
-      "roleTitle": "รองผู้อำนวยการโรงเรียนบ้านบางมะรวด"
-    },
-    {
-      "id": "t-01",
-      "name": "อาฟีฟะห์ อาลีแก"
-    },
-    {
-      "id": "t-02",
-      "name": "นายฮัสสัน ฮาแว",
-      "homeroomClassroomId": "m3_2",
-      "homeroomClassName": "ม.3/2",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 3/2"
-    },
-    {
-      "id": "t-03",
-      "name": "นูรียัน แมเราะ"
-    },
-    {
-      "id": "t-04",
-      "name": "นางสาวอิลฮัม สแลแม",
-      "homeroomClassroomId": "p4_2",
-      "homeroomClassName": "ป.4/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 4/2"
-    },
-    {
-      "id": "t-05",
-      "name": "นางสาวญาณี กาดเส็น",
-      "homeroomClassroomId": "m1_1",
-      "homeroomClassName": "ม.1/1",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 1/1"
-    },
-    {
-      "id": "t-06",
-      "name": "นางสาวรอฮานิ่ง สะดียามู",
-      "homeroomClassroomId": "m1_2",
-      "homeroomClassName": "ม.1/2",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 1/2"
-    },
-    {
-      "id": "t-07",
-      "name": "นางสาวนุรซีกีน เพชรเบ็ญวาฮับ",
-      "homeroomClassroomId": "m3_1",
-      "homeroomClassName": "ม.3/1",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 3/1"
-    },
-    {
-      "id": "t-08",
-      "name": "นางซอฟียะห์ เจ๊ะสนิ",
-      "homeroomClassroomId": "p5_1",
-      "homeroomClassName": "ป.5/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 5/1"
-    },
-    {
-      "id": "t-09",
-      "name": "ซาปียะห์ ดือราฮิง"
-    },
-    {
-      "id": "t-10",
-      "name": "จามรี ถาวรสุข"
-    },
-    {
-      "id": "t-11",
-      "name": "ไลลา สะดี"
-    },
-    {
-      "id": "t-12",
-      "name": "ฟัรฮาม เจ๊ะแม"
-    },
-    {
-      "id": "t-13",
-      "name": "ฟารีดา ยูนุ"
-    },
-    {
-      "id": "t-14",
-      "name": "นางสาวรอยดา อับดุลลาเต๊ะ",
-      "homeroomClassroomId": "p6_1",
-      "homeroomClassName": "ป.6/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 6/1"
-    },
-    {
-      "id": "t-15",
-      "name": "นางสาวซาวาด๊ะ แยนา",
-      "homeroomClassroomId": "m2_1",
-      "homeroomClassName": "ม.2/1",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 2/1"
-    },
-    {
-      "id": "t-16",
-      "name": "นากีบะห์ ปียา"
-    },
-    {
-      "id": "t-17",
-      "name": "นางสาวอาวาตีฟ เจะอาแว",
-      "homeroomClassroomId": "p6_2",
-      "homeroomClassName": "ป.6/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 6/2"
-    },
-    {
-      "id": "t-18",
-      "name": "นางสาวนูรมา ดอเลาะ",
-      "homeroomClassroomId": "p3_1",
-      "homeroomClassName": "ป.3/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 3/1"
-    },
-    {
-      "id": "t-19",
-      "name": "นารีมะห์ สาและ"
-    },
-    {
-      "id": "t-20",
-      "name": "ฟาดีละห์ นิสะนิ"
-    },
-    {
-      "id": "t-21",
-      "name": "นูรีซา บือซา"
-    },
-    {
-      "id": "t-22",
-      "name": "มูหัมมัดซากี ตาเฮร์"
-    },
-    {
-      "id": "t-23",
-      "name": "นางซียานุง อาลี",
-      "homeroomClassroomId": "m2_2",
-      "homeroomClassName": "ม.2/2",
-      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 2/2"
-    },
-    {
-      "id": "t-24",
-      "name": "สารีปะ มามะ"
-    },
-    {
-      "id": "t-25",
-      "name": "นูรีซา อาแว"
-    },
-    {
-      "id": "t-26",
-      "name": "อัซรีนา ดือราแม"
-    },
-    {
       "id": "t-27",
       "name": "นางรูฮายา ยะเอ๊ะ",
+      "email": "ruhaya.ya-@bangmaruad.ac.th",
       "homeroomClassroomId": "p1_1",
       "homeroomClassName": "ป.1/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 1/1"
-    },
-    {
-      "id": "t-28",
-      "name": "ลาตีฟะห์ ลาเตะ"
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 1/1",
+      "username": "ruhaya.ya-",
+      "role": "homeroom"
     },
     {
       "id": "t-29",
       "name": "นางสาวนูรฟาตีฮะห์ ยาโฮะ",
+      "email": "nurfateehah.yah@bangmaruad.ac.th",
       "homeroomClassroomId": "p1_2",
       "homeroomClassName": "ป.1/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 1/2"
-    },
-    {
-      "id": "t-30",
-      "name": "มารีแย ปูแล"
-    },
-    {
-      "id": "t-31",
-      "name": "นางนูไฮนี เจ๊ะมะสาแล",
-      "homeroomClassroomId": "p2_2",
-      "homeroomClassName": "ป.2/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 2/2"
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 1/2",
+      "username": "nurfateehah.yah",
+      "role": "homeroom"
     },
     {
       "id": "t-32",
       "name": "นางสาวซากีนะ อาลีเยาะ",
+      "email": "sakeenah.ale@bangmaruad.ac.th",
       "homeroomClassroomId": "p2_1",
       "homeroomClassName": "ป.2/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 2/1"
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 2/1",
+      "username": "sakeenah.ale",
+      "role": "homeroom"
     },
     {
-      "id": "t-33",
-      "name": "สุไรนี สามะ"
+      "id": "t-31",
+      "name": "นางนูไฮนี เจ๊ะมะสาแล",
+      "email": "nuhainee.che@bangmaruad.ac.th",
+      "homeroomClassroomId": "p2_2",
+      "homeroomClassName": "ป.2/2",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 2/2",
+      "username": "nuhainee.che",
+      "role": "homeroom"
     },
     {
-      "id": "t-34",
-      "name": "อัฮหมัดฟารูก เมาสู"
-    },
-    {
-      "id": "t-36",
-      "name": "นูรุนนูฮา มะเยะ"
-    },
-    {
-      "id": "t-37",
-      "name": "นูรเรีย มะหนิ"
-    },
-    {
-      "id": "t-38",
-      "name": "ซาบือรี เถาะ"
-    },
-    {
-      "id": "t-39",
-      "name": "นางสาวนูรุลซัลวา กาเราะ",
-      "homeroomClassroomId": "p5_2",
-      "homeroomClassName": "ป.5/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 5/2"
-    },
-    {
-      "id": "t-40",
-      "name": "นางสาวโสรายา มะแซ",
-      "homeroomClassroomId": "p4_1",
-      "homeroomClassName": "ป.4/1",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 4/1"
+      "id": "t-18",
+      "name": "นางสาวนูรมา ดอเลาะ",
+      "email": "nurma.dol@bangmaruad.ac.th",
+      "homeroomClassroomId": "p3_1",
+      "homeroomClassName": "ป.3/1",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 3/1",
+      "username": "nurma.dol",
+      "role": "homeroom"
     },
     {
       "id": "t-41",
       "name": "นายมัรวาน ดอเลาะ",
+      "email": "marwan.dol@bangmaruad.ac.th",
       "homeroomClassroomId": "p3_2",
       "homeroomClassName": "ป.3/2",
-      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 3/2"
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 3/2",
+      "username": "marwan.dol",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-40",
+      "name": "นางสาวโสรายา มะแซ",
+      "email": "soraya.mas@bangmaruad.ac.th",
+      "homeroomClassroomId": "p4_1",
+      "homeroomClassName": "ป.4/1",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 4/1",
+      "username": "soraya.mas",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-04",
+      "name": "นางสาวอิลฮัม สแลแม",
+      "email": "ilham.sla@bangmaruad.ac.th",
+      "homeroomClassroomId": "p4_2",
+      "homeroomClassName": "ป.4/2",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 4/2",
+      "username": "ilham.sla",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-08",
+      "name": "นางซอฟียะห์ เจ๊ะสนิ",
+      "email": "sofeeyah.jek@bangmaruad.ac.th",
+      "homeroomClassroomId": "p5_1",
+      "homeroomClassName": "ป.5/1",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 5/1",
+      "username": "sofeeyah.jek",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-39",
+      "name": "นางสาวนูรุลซัลวา กาเราะ",
+      "email": "nurulsalwa.kar@bangmaruad.ac.th",
+      "homeroomClassroomId": "p5_2",
+      "homeroomClassName": "ป.5/2",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 5/2",
+      "username": "nurulsalwa.kar",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-14",
+      "name": "นางสาวรอยดา อับดุลลาเต๊ะ",
+      "email": "royda.abd@bangmaruad.ac.th",
+      "homeroomClassroomId": "p6_1",
+      "homeroomClassName": "ป.6/1",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 6/1",
+      "username": "royda.abd",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-17",
+      "name": "นางสาวอาวาตีฟ เจะอาแว",
+      "email": "awatif.che@bangmaruad.ac.th",
+      "homeroomClassroomId": "p6_2",
+      "homeroomClassName": "ป.6/2",
+      "roleTitle": "ครูประจำชั้นประถมศึกษาปีที่ 6/2",
+      "username": "awatif.che",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-05",
+      "name": "นางสาวญาณี กาดเส็น",
+      "email": "yanee.kad@bangmaruad.ac.th",
+      "homeroomClassroomId": "m1_1",
+      "homeroomClassName": "ม.1/1",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 1/1",
+      "username": "yanee.kad",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-06",
+      "name": "นางสาวรอฮานิ่ง สะดียามู",
+      "email": "rahaning.sdi@bangmaruad.ac.th",
+      "homeroomClassroomId": "m1_2",
+      "homeroomClassName": "ม.1/2",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 1/2",
+      "username": "rahaning.sdi",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-15",
+      "name": "นางสาวซาวาด๊ะ แยนา",
+      "email": "sawadah.yae@bangmaruad.ac.th",
+      "homeroomClassroomId": "m2_1",
+      "homeroomClassName": "ม.2/1",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 2/1",
+      "username": "sawadah.yae",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-23",
+      "name": "นางซียานุง อาลี",
+      "email": "siyanung.all@bangmaruad.ac.th",
+      "homeroomClassroomId": "m2_2",
+      "homeroomClassName": "ม.2/2",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 2/2",
+      "username": "siyanung.all",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-07",
+      "name": "นางสาวนุรซีกีน เพชรเบ็ญวาฮับ",
+      "email": "nursikin.pea@bangmaruad.ac.th",
+      "homeroomClassroomId": "m3_1",
+      "homeroomClassName": "ม.3/1",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 3/1",
+      "username": "nursikin.pea",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-02",
+      "name": "นายฮัสสัน ฮาแว",
+      "email": "hassan.haw@bangmaruad.ac.th",
+      "homeroomClassroomId": "m3_2",
+      "homeroomClassName": "ม.3/2",
+      "roleTitle": "ครูประจำชั้นมัธยมศึกษาปีที่ 3/2",
+      "username": "hassan.haw",
+      "role": "homeroom"
+    },
+    {
+      "id": "t-admin",
+      "name": "นายลุกมาน ดอเลาะ",
+      "email": "lukmarn.doloh@bangmaruad.ac.th",
+      "username": "admin",
+      "role": "admin",
+      "roleTitle": "รองผู้อำนวยการโรงเรียนบ้านบางมะรวด",
+      "passwordHash": "scrypt$65a75bd2b1db195fb8119c8d5cab7c31$a0cb905fe39d1b767e7ba6198282aac2005dcf0420127a22199b8e5774993d95d7b8e5e225f9594945b8f145f1279276508c66fb2dbe56908d0b5ef0df5f5bb4",
+      "passwordUpdatedAt": "2026-12-04T03:02:51.586Z"
+    },
+    {
+      "id": "t-01",
+      "name": "อาฟีฟะห์ อาลีแก",
+      "email": "afeefah.ale@bangmaruad.ac.th",
+      "username": "afeefah.ale",
+      "role": "teacher"
+    },
+    {
+      "id": "t-03",
+      "name": "นูรียัน แมเราะ",
+      "email": "nureeyan.mar@bangmaruad.ac.th",
+      "username": "nureeyan.mar",
+      "role": "teacher"
+    },
+    {
+      "id": "t-09",
+      "name": "ซาปียะห์ ดือราฮิง",
+      "email": "sapeeyah.der@bangmaruad.ac.th",
+      "username": "sapeeyah.der",
+      "role": "teacher"
+    },
+    {
+      "id": "t-10",
+      "name": "จามรี ถาวรสุข",
+      "email": "jammaree.tha@bangmaruad.ac.th",
+      "username": "jammaree.tha",
+      "role": "teacher"
+    },
+    {
+      "id": "t-11",
+      "name": "ไลลา สะดี",
+      "email": "laila.sad@bangmaruad.ac.th",
+      "username": "laila.sad",
+      "role": "teacher"
+    },
+    {
+      "id": "t-12",
+      "name": "ฟัรฮาม เจ๊ะแม",
+      "email": "farham.che@bangmaruad.ac.th",
+      "username": "farham.che",
+      "role": "teacher"
+    },
+    {
+      "id": "t-13",
+      "name": "ฟารีดา ยูนุ",
+      "email": "fareeda.yun@bangmaruad.ac.th",
+      "username": "fareeda.yun",
+      "role": "teacher"
+    },
+    {
+      "id": "t-16",
+      "name": "นากีบะห์ ปียา",
+      "email": "nakeebah.pee@bangmaruad.ac.th",
+      "username": "nakeebah.pee",
+      "role": "teacher"
+    },
+    {
+      "id": "t-19",
+      "name": "นารีมะห์ สาและ",
+      "email": "nareemah.sal@bangmaruad.ac.th",
+      "username": "nareemah.sal",
+      "role": "teacher"
+    },
+    {
+      "id": "t-20",
+      "name": "ฟาดีละห์ นิสะนิ",
+      "email": "fadeelah.nis@bangmaruad.ac.th",
+      "username": "fadeelah.nis",
+      "role": "teacher"
+    },
+    {
+      "id": "t-21",
+      "name": "นูรีซา บือซา",
+      "email": "nurisa.bes@bangmaruad.ac.th",
+      "username": "nurisa.bes",
+      "role": "teacher"
+    },
+    {
+      "id": "t-22",
+      "name": "มูหัมมัดซากี ตาเฮร์",
+      "email": "muhammadsakee.tah@bangmaruad.ac.th",
+      "username": "muhammadsakee.tah",
+      "role": "teacher"
+    },
+    {
+      "id": "t-24",
+      "name": "สารีปะ มามะ",
+      "email": "saripah.mam@bangmaruad.ac.th",
+      "username": "saripah.mam",
+      "role": "teacher"
+    },
+    {
+      "id": "t-25",
+      "name": "นูรีซา อาแว",
+      "email": "nureesa.awa@bangmaruad.ac.th",
+      "username": "nureesa.awa",
+      "role": "teacher"
+    },
+    {
+      "id": "t-26",
+      "name": "อัซรีนา ดือราแม",
+      "email": "asreena.der@bangmaruad.ac.th",
+      "username": "asreena.der",
+      "role": "teacher"
+    },
+    {
+      "id": "t-28",
+      "name": "ลาตีฟะห์ ลาเตะ",
+      "email": "lateefah.lat@bangmaruad.ac.th",
+      "username": "lateefah.lat",
+      "role": "teacher"
+    },
+    {
+      "id": "t-30",
+      "name": "มารีแย ปูแล",
+      "email": "mareeyae.pul@bangmaruad.ac.th",
+      "username": "mareeyae.pul",
+      "role": "teacher"
+    },
+    {
+      "id": "t-33",
+      "name": "สุไรนี สามะ",
+      "email": "surainee.sam@bangmaruad.ac.th",
+      "username": "surainee.sam",
+      "role": "teacher"
+    },
+    {
+      "id": "t-34",
+      "name": "อัฮหมัดฟารูก เมาสู",
+      "email": "ahmadfaruk.mao@bangmaruad.ac.th",
+      "username": "ahmadfaruk.mao",
+      "role": "teacher"
+    },
+    {
+      "id": "t-36",
+      "name": "นูรุนนูฮา มะเยะ",
+      "email": "nurulnuha.may@bangmaruad.ac.th",
+      "username": "nurulnuha.may",
+      "role": "teacher"
+    },
+    {
+      "id": "t-37",
+      "name": "นูรเรีย มะหนิ",
+      "email": "nurria.mah@bangmaruad.ac.th",
+      "username": "nurria.mah",
+      "role": "teacher"
+    },
+    {
+      "id": "t-38",
+      "name": "ซาบือรี เถาะ",
+      "email": "saberi.tho@bangmaruad.ac.th",
+      "username": "saberi.tho",
+      "role": "teacher"
     },
     {
       "id": "t-42",
-      "name": "มาหามะอามิน เจ๊ะเห็ง"
+      "name": "มาหามะอามิน เจ๊ะเห็ง",
+      "email": "mahamaharmin.jeh@bangmaruad.ac.th",
+      "username": "mahamaharmin.jeh",
+      "role": "teacher"
     },
     {
       "id": "t-43",
-      "name": "นูรีซัน เตาะสาตู"
+      "name": "นูรีซัน เตาะสาตู",
+      "email": "nureezan.toh@bangmaruad.ac.th",
+      "username": "nureezan.toh",
+      "role": "teacher"
+    },
+    {
+      "id": "t-44",
+      "name": "อามานี ซากา",
+      "email": "amanee.sak@bangmaruad.ac.th",
+      "username": "amanee.sak",
+      "role": "teacher"
     }
   ],
   "classrooms": [
